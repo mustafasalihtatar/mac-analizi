@@ -181,22 +181,29 @@ const Decide = (() => {
     return { play, rest, anyIddaa: (rows || []).some((r) => r.iddaa != null) };
   }
   const signedInt = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}%${Math.round(Math.abs(x) * 100)}`;
-  /* Kart etiketleri: [{text, kind}] — kind: accent (model farkı) | plain | good | bad | warn. Renk her zaman yazıyla. */
+  /* Kart etiketleri: [{text, kind}] — kind: accent (model farkı) | plain | good | bad. Renk her zaman yazıyla.
+     ("Alt eğilimi ⚠" 2026-11-29'da kalktı: alt/üst artık Değerli'ye girmiyor.) */
   function valueTags(r) {
     const tags = [];
     if (r.diff != null) tags.push({ text: `Model ${r.diff > 0 ? "+" : "−"}${Math.round(Math.abs(r.diff) * 100)}`, kind: r.diff > 0 && !r.below ? "accent" : "plain" });
     if (r.iddaa != null) tags.push({ text: `iddaa ${fx(r.iddaa, 2)}`, kind: "plain" });
     else if (r.price != null) tags.push({ text: `yurtdışı ${fx(r.price, 2)}`, kind: "plain" });
     if (r.ev != null) tags.push({ text: signedInt(r.ev), kind: r.ev >= PLAY - EPS ? "good" : "bad" });
-    if (r.sport !== "basketball" && r.market === "totals" && r.outcome === "under") tags.push({ text: "Alt eğilimi ⚠", kind: "warn", under: true });
     if (r.minor) tags.push({ text: "doğrulanmamış", kind: "plain" });
     return tags;
   }
-  /* Takip özeti tek satır: sonuçlanan, tuttu %, birim kazanç; kayıt yoksa null. */
+  /* Listeden çıkarılan pazar kaydı varsa (t.active): "Şu anki listede kalan pazarlar: +%5,3 (90 seçenek)"; yoksa null.
+     Ana sayılar tüm geçmişten (çıkarılan pazarlar dahil, kullanıcı kararı 2026-11-29). */
+  function activeLine(t) {
+    const a = t && t.active;
+    if (!a || !a.settled) return null;
+    return `Şu anki listede kalan pazarlar: ${a.roi == null ? "–" : signedPct(a.roi)} (${a.settled} seçenek, tuttu ${a.hit_rate == null ? "–" : pctInt(a.hit_rate)})`;
+  }
+  /* Takip özeti tek satır: sonuçlanan, tuttu %, birim kazanç (tüm geçmiş); kayıt yoksa null. */
   function trackSummary(t) {
     if (!t || !t.settled) return null;
     return { settled: t.settled, hit: t.hit_rate == null ? "–" : pctInt(t.hit_rate), roi: t.roi == null ? "–" : signedPct(t.roi),
-      roiGood: t.roi != null ? t.roi > 0 : null, reliable: !!t.reliable };
+      roiGood: t.roi != null ? t.roi > 0 : null, reliable: !!t.reliable, active: activeLine(t) };
   }
 
   /* ---------- §40 Aşama 5: Ayarlar, Geçmiş, Performans ---------- */
@@ -230,10 +237,11 @@ const Decide = (() => {
   function valueQuestion(t) {
     if (!t || !t.settled) return null;
     const title = !t.reliable ? "Henüz belli değil" : t.roi > 0 ? "Şimdilik evet" : "Şimdilik hayır";
-    const weak = (t.groups || []).filter((g) => g.settled >= 10 && g.roi != null && g.roi < 0).map((g) => g.group);
+    const weak = (t.groups || []).filter((g) => !g.retired && g.settled >= 10 && g.roi != null && g.roi < 0).map((g) => g.group);
     return { title, big: t.roi == null ? "–" : signedPct(t.roi), good: t.roi != null && t.roi > 0,
       text: `${t.settled} seçenek sonuçlandı, tutma oranı ${t.hit_rate == null ? "–" : pctInt(t.hit_rate)}. Yurtdışı oranlarla ölçüldü.`
-        + (weak.length ? ` Zayıf: ${weak.join(", ")}.` : "") };
+        + (weak.length ? ` Zayıf: ${weak.join(", ")}.` : ""),
+      active: activeLine(t) };
   }
   /* "Model piyasadan iyi mi?" — futbol harmanı (canlı 200 maç), NBA harmanı (300 maç). */
   function modelQuestion(blend, nba) {
@@ -253,6 +261,22 @@ const Decide = (() => {
     }
     if (!rows.length) return null;
     return { title: decided ? "Karar verildi" : "Henüz belli değil", rows, note: "Sayı dolunca site karar verir: model kötüyse piyasaya döner." };
+  }
+  /* 2026-11-29 gol seviyesi gölge ölçümü (Performans notu). Futbol: performance.goal_level; NBA: performance_nba.total_level.
+     Kayıt yoksa null. Fark eksi = düzeltme işe yarıyor; karar için min_n maç ve farkın standart hatasından büyük olması gerekir. */
+  const sgn = (x, d) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fx(Math.abs(x), d)}`;
+  function levelNote(g) {
+    if (!g || !g.n) return null;
+    const o = g.markets && g.markets.over25;
+    const diff = o ? ` Ü2.5 Brier farkı ${sgn(o.diff, 4)}${o.se != null ? ` ± ${fx(o.se, 4)}` : ""} (eksi = düzeltme işe yarıyor).` : "";
+    return `Gol seviyesi düzeltmesi (deneme): ${g.n} maçta kendi model, ligin son 90 günlük gol seviyesine göre ölçeklenmiş hâliyle karşılaştırılıyor.${diff} `
+      + (g.proven ? "Düzeltme işe yarıyor; olasılıklara katmak senin kararın."
+        : `Kanıt için en az ${g.min_n} maçta farkın standart hatasından büyük olması gerekiyor; o zamana kadar olasılıklara katılmaz.`);
+  }
+  function nbaLevelNote(g) {
+    if (!g || !g.n) return null;
+    return ` Toplam sayı düzeltmesi (deneme, son 30 günün piyasa farkı): ${g.n} maçta kare hata farkı ${sgn(g.diff, 1)}`
+      + `${g.se != null ? ` ± ${fx(g.se, 1)}` : ""} (eksi = işe yarıyor); karar ${g.min_n} maçta${g.proven ? ", işe yarıyor" : ""}.`;
   }
   /* "Favori ne sıklıkla kazandı?" */
   const favoriteQuestion = (p) => (p && p.n && p.favorite_hit != null ? { big: pctInt(p.favorite_hit), text: `${p.n} futbol maçı` } : null);
@@ -291,7 +315,7 @@ const Decide = (() => {
 
   return { PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, liveCount, isLive, headline, verdict, matchBand, bestOptions, daySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, verdictView, valueSections, valueTags, trackSummary,
-    backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
+    backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();
 
 if (typeof module !== "undefined") module.exports = Decide;

@@ -5,6 +5,8 @@
 
 const Value = (() => {
   const started = (kickoff, now) => new Date(kickoff) <= now;
+  /* Değerli'den çıkarılan pazarlar (value_service.RETIRED_MARKETS ile aynı): modelin alt/üst farkı piyasaya bilgi katmıyor. */
+  const RETIRED = new Set(["totals"]);
   const iddaaGet = (store, matchId, key) => (typeof Iddaa !== "undefined" ? Iddaa.get(store, matchId, key) : null);
   const ev = (p, o) => (typeof Iddaa !== "undefined" ? Iddaa.expectedValue(p, o) : null);
 
@@ -52,6 +54,7 @@ const Value = (() => {
         if (listed.has(key)) continue;
         const o = (m.options || []).find((x) => x.key === key);
         if (!o || (o.market === "btts" && o.market_src === "derived")) continue; // §39 türetilmiş KG Değerli'ye girmez
+        if (RETIRED.has(o.market)) continue; // 2026-11-29: alt/üst Değerli'ye girmez (sitede ve kuponda kalır)
         const r = rowFromOption(m, o, store);
         if (r.iddaa == null) continue;
         (r.minor ? minor : rows).push(r);
@@ -73,7 +76,7 @@ const Value = (() => {
     return { first: p.odds_first, last: p.odds_last, change: p.odds_last / p.odds_first - 1, sourceChanged: false };
   }
 
-  return { build, compare, withIddaa, rowFromOption, move };
+  return { build, compare, withIddaa, rowFromOption, move, RETIRED };
 })();
 
 if (typeof module !== "undefined") module.exports = Value;

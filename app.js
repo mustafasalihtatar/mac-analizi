@@ -74,8 +74,8 @@ function firstDay() {
   return Math.max(0, i);
 }
 
-/* Model ile piyasa farkı (olasılık puanı). EDGE puan ve üstü işaretlenir (TASARIM.md §6: 5 puan). Listede sadece 1X2: model gol sayısını
-   piyasadan sistematik düşük görüyor (2026-11 ölçümü), alt/üst farkları çoğunlukla bu eğilim. */
+/* Model ile piyasa farkı (olasılık puanı). EDGE puan ve üstü işaretlenir (TASARIM.md §6: 5 puan). Listede sadece 1X2; alt/üst'te
+   hiç işaretlenmez (2026-11-29 ölçümü: model gol seviyesini geç güncelliyor, alt/üst farkı piyasaya bilgi katmıyor). */
 const EDGE = 0.05;
 const diffOf = (o) => (o.model_prob == null || o.market_prob == null ? null : o.model_prob - o.market_prob);
 const pts = (d) => `${d > 0 ? "+" : "−"}${Math.round(Math.abs(d) * 100)}`;
@@ -1302,7 +1302,8 @@ function optRow(m, o, render, opts) {
   const { input, evEl } = iddaaField(m, o, minor, () => { paint(); syncAdd(); if (onLive) onLive(); });
   paint();
   const d = diffOf(o);
-  const flag = !minor && !big && !derived && d != null && Math.abs(d) >= EDGE;
+  // Alt/üst'te model farkı rozetlenmez (2026-11-29: modelin alt/üst farkı piyasaya bilgi katmıyor; Değerli'ye de girmez)
+  const flag = !minor && !big && !derived && !Value.RETIRED.has(o.market) && d != null && Math.abs(d) >= EDGE;
   const srcLab = Decide.optionSource(o, false);
   const sub = o.unverified ? `Model ${pct(o.prob)} · piyasa yok · Adil ${odds(o.fair)}`
     : minor ? `Model ${pct(o.prob)} · Adil ${odds(o.fair)}`
@@ -1694,13 +1695,12 @@ function explain(m) {
    Liste yayında kurulur (data.json value.picks: ham model − piyasa ≥ eşik); burada iddaa oranları eklenir. */
 const VALUE_NOTE = "Bu liste modelin piyasadan ayrıldığı seçenekleri gösterir; kazanç garantisi değildir. " +
   "Model piyasayı geçmişte yenemediyse bu seçimler de yenmeyebilir.";
-const UNDER_NOTE = "Modelin bilinen Alt eğilimi var, takip sonucunu bekle.";
 const signedPct = (x) => (x == null ? "–" : `${x > 0 ? "+" : x < 0 ? "−" : ""}%${Math.abs(x * 100).toFixed(1).replace(".", ",")}`);
 const fmtShortWhen = (iso) => {
   const d = new Date(iso);
   return `${new Intl.DateTimeFormat("tr-TR", { timeZone: TZ, weekday: "short" }).format(d)} ${fmtTime(iso)}`;
 };
-/* §40 Değerli kartı: seçim, saat, maç; etiketler (Model +X, iddaa oranı, değer, Alt eğilimi) — tüm kart maç detayına gider. */
+/* §40 Değerli kartı: seçim, saat, maç; etiketler (Model +X, iddaa oranı, değer) — tüm kart maç detayına gider. */
 const TAG_CLS = { accent: "accent", plain: "plain", good: "good", bad: "bad", warn: "warn" };
 function valueCard(r) {
   const tags = Decide.valueTags(r);
@@ -1753,9 +1753,7 @@ function viewValue(root) {
     left.push(sec(`Diğer ligler · doğrulanmamış · ${minor.length}`, valueList(minor, `${cur}:minor`, render),
       h("p", { class: "sec-note" }, "Bu liglerde piyasa yok; sadece iddaa oranı girilmiş seçenekler, model olasılığıyla. Takibe girmez.")));
   }
-  if (list.some((r) => r.sport !== "basketball" && r.market === "totals" && r.outcome === "under")) {
-    left.push(h("p", { class: "foot" }, `Alt eğilimi ⚠: ${UNDER_NOTE}`));
-  }
+  left.push(h("p", { class: "foot" }, "Alt/üst seçenekleri bu listeye girmez: modelin alt/üst farkı geçmişte piyasadan kötü çıktı. Maç sayfasında ve kuponda duruyorlar."));
   left.push(h("a", { class: "lnk strong", href: "#/degerli/tum", style: "margin:0 6px" }, "Tüm seçenekler ›"));
   root.replaceChildren(head(seg), twoCol(left, [valueTrackCard(v)]), h("p", { class: "foot" }, VALUE_NOTE));
 }
@@ -1768,8 +1766,10 @@ function valueTrackCard(v) {
     h("div", { class: "vhead" }, h("p", { class: "eyebrow" }, "Takip"), s.reliable ? badge("Güvenilir", "good") : badge("Henüz güvenilir değil", "muted")),
     h("div", { class: "tnums" }, num(fmtInt(s.settled), "sonuçlandı"), num(s.hit, "tuttu"),
       num(s.roi, "birim kazanç · yurtdışı oranla", s.roiGood == null ? null : s.roiGood ? "good-t" : "bad-t")),
+    s.active ? h("p", { class: "vnote" }, `Listeden çıkan alt/üst kayıtları dahil. ${s.active}.`) : null,
     h("details", { class: "more tdet" }, h("summary", {}, "Türlere göre döküm ›"), valueTracking(v).lastChild));
 }
+const groupName = (g) => (g.retired ? `${g.group} · listeden çıktı` : g.group);
 function valueTracking(v) {
   const t = v.tracking;
   if (!t || !t.n) {
@@ -1787,17 +1787,18 @@ function valueTracking(v) {
     h("p", { class: "opt-sub" }, `${t.n} seçenek listeye girdi, ${t.pending} bekliyor${t.won ? `, ${t.won} tuttu` : ""}.`),
     h("div", { class: "vtable" },
       cell(""), cell("Tuttu"), cell("Piyasa"), cell("Model"),
-      t.groups.flatMap((g) => [cell(g.group, "r"), cell(rate(g.hit_rate), g.hit_rate != null ? "r" : null),
+      t.groups.flatMap((g) => [cell(groupName(g), "r"), cell(rate(g.hit_rate), g.hit_rate != null ? "r" : null),
         cell(rate(g.market_expected)), cell(rate(g.model_expected))]),
       cell("Birim kazanç", "r"), cell(""), cell(""), cell(signedPct(t.roi), t.roi != null ? (t.roi > 0 ? "good-t" : "bad-t") : null)),
     h("p", { class: "opt-sub" }, mv && mv.n
       ? `Başlamış ${mv.n} seçenekte oran ilk görülmeden son görülmeye: %${Math.round(mv.dropped * 100)}'i düştü, ortalama değişim ${signedPct(mv.mean_change)}. `
       : "Oran hareketi: henüz en az iki kez oranı görülmüş, başlamış seçenek yok. ",
-      "Oranı sonradan düşen seçenekler, modelin bilgiyi erken yakaladığını gösterir. Alt/üst satırlarında modelin bilinen bir Alt eğilimi var."),
+      "Oranı sonradan düşen seçenekler, modelin bilgiyi erken yakaladığını gösterir.",
+      t.groups.some((g) => g.retired) ? " \"listeden çıktı\" satırları artık listeye girmeyen pazarların eski kayıtları; toplamlara dahil." : ""),
     h("details", { class: "more", style: "margin:0" }, h("summary", {}, "Pazar ayrıntısı"),
       h("div", { class: "scroll-x" }, h("table", { class: "ttable" },
         h("thead", {}, h("tr", {}, ["Pazar", "Giren", "Sonuç", "Tuttu", "Oran düştü", "Kazanç"].map((c) => h("th", {}, c)))),
-        h("tbody", {}, t.groups.map((g) => h("tr", {}, h("td", {}, g.group), h("td", {}, g.n), h("td", {}, g.settled),
+        h("tbody", {}, t.groups.map((g) => h("tr", {}, h("td", {}, groupName(g)), h("td", {}, g.n), h("td", {}, g.settled),
           h("td", {}, rate(g.hit_rate)), h("td", {}, g.moves.n ? `%${Math.round(g.moves.dropped * 100)} (${g.moves.n})` : "–"),
           h("td", {}, signedPct(g.roi))))))),
       h("p", { style: "margin-top:8px" }, "Tuttu / Piyasa / Model: sonuçlanan seçeneklerde gerçek tutma oranı ile piyasanın ve modelin ",
@@ -2752,7 +2753,8 @@ function viewPerformance(root) {
   const p = DATA.performance, bl = DATA.blend, nb = DATA.performance_nba, v = DATA.value;
   const kids = [h("header", { class: "hd tight" }, h("h1", { class: "title" }, "Performans"), h("p", { class: "lede" }, "Site ne kadar işe yarıyor?"))];
   const vq = Decide.valueQuestion(v && v.tracking);
-  const left = [vq ? qCard("Değerli seçenekler kazandırıyor mu?", vq.title, vq.big, vq.good ? "good-t" : "bad-t", h("p", { class: "vnote" }, vq.text))
+  const left = [vq ? qCard("Değerli seçenekler kazandırıyor mu?", vq.title, vq.big, vq.good ? "good-t" : "bad-t", h("p", { class: "vnote" }, vq.text),
+    vq.active ? h("p", { class: "vnote" }, `${vq.active}. Alt/üst artık listeye girmiyor; üstteki sayı onların eski kayıtları dahil.`) : null)
     : qCard("Değerli seçenekler kazandırıyor mu?", "Henüz belli değil", null, null, h("p", { class: "vnote" }, "Henüz sonuçlanmış Değerli seçeneği yok."))];
   const mq = Decide.modelQuestion(bl, nb && nb.blend);
   if (mq) {
@@ -2810,6 +2812,8 @@ function liveFootball(p) {
       `${brier(inj.injury_brier)}. `, inj.proven ? "Düzeltme işe yarıyor."
         : `Kanıt için en az ${inj.min_n} maçta farkın standart hatasından büyük olması gerekiyor; o zamana kadar olasılıklara katılmaz.`));
   }
+  const lvl = Decide.levelNote(p.goal_level);
+  if (lvl) out.push(h("p", { class: "foot" }, lvl));
   if (p.recent && p.recent.length) {
     const WHO = { model: "Model haklı", market: "Piyasa haklı", equal: "Eşit" };
     out.push(sec("Son maçlar", card(
@@ -2919,7 +2923,8 @@ function nbaPerf(p) {
         h("span", {}, pct(r.accuracy)), h("span", {}, num(r.mae_margin))]))),
     h("p", { class: "sec-note" }, `Brier kıyası (her maça %50): 0,250. Fark hatası: ev sahibi sayı farkı tahmininin ortalama mutlak hatası.`,
       p.n < p.min_reliable ? ` Henüz az veri (${p.n} maç): sonuçlar şansa çok bağlı.` : "",
-      p.injury && p.injury.n ? ` Resmi sakatlık raporu düzeltmesi: ${p.injury.n} maçın ${p.injury.with_report}'inde rapor vardı; Brier farkı ${p.injury.diff > 0 ? "+" : ""}${num(p.injury.diff, 4)}${p.injury.se != null ? ` ± ${num(p.injury.se, 4)}` : ""} (eksi = işe yarıyor).` : "")));
+      p.injury && p.injury.n ? ` Resmi sakatlık raporu düzeltmesi: ${p.injury.n} maçın ${p.injury.with_report}'inde rapor vardı; Brier farkı ${p.injury.diff > 0 ? "+" : ""}${num(p.injury.diff, 4)}${p.injury.se != null ? ` ± ${num(p.injury.se, 4)}` : ""} (eksi = işe yarıyor).` : "",
+      Decide.nbaLevelNote(p.total_level) || "")));
     if (p.recent && p.recent.length) {
       out.push(sec("NBA son maçlar", card(
         h("div", { class: "recent-row two head row", "aria-hidden": "true" }, h("span", {}, "MAÇ"), h("span", { class: "c" }, "SKOR"),
