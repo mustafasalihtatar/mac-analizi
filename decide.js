@@ -1,5 +1,6 @@
 /* Maç Analiz — "Önce karar" (§40): TAHMİN başlığı, KARAR bandı, en iyi seçenekler, günün özeti. DOM'a dokunmaz; app.js ve
-   testler (tests/js/decide_test.html) kullanır. Değer (BD) = sitede gösterilen olasılık × iddaa oranı − 1. Türetilmiş KG,
+   testler (tests/js/decide_test.html) kullanır. Değer (BD) = olasılık × iddaa oranı − 1; olasılık NBA'de sitede
+   gösterilen, futbolda piyasanın marjsız `power_prob`'u (§44 fiyat avıyla aynı, 2026-11-29). Türetilmiş KG,
    diğer liglerin doğrulanmamış modeli ve NBA'in piyasasız (unverified) çizgileri karara ve değer sıralamasına girmez. */
 "use strict";
 
@@ -10,6 +11,18 @@ const Decide = (() => {
   const BAND_TEXT = { play: "oynanabilir", close: "yakın ama eksi", skip: "oynama", none: "oranı yok" };
 
   const isDerived = (o) => o.market === "btts" && o.market_src === "derived";
+  /* Futbolda değer (KARAR, en iyi seçenekler, günün özeti) §44 fiyat avıyla aynı yöntemle: piyasanın güç yöntemiyle marjsız
+     olasılığı (`power_prob`), model/harman değil (2026-11-29). Pazarlar hunt.js MARKETS ile aynı; power_prob'u olmayan
+     seçenek futbolda değere girmez. NBA ve diğerleri sitede gösterilen olasılıkla (değişmedi). */
+  const VALUE_MARKETS = ["h2h", "double_chance", "totals", "btts", "corners_totals"];
+  const validP = (p) => typeof p === "number" && Number.isFinite(p) && p > 0 && p < 1;
+  const marketBasis = (m) => !!m && m.sport === "football";
+  const valueProb = (m, o) => (!marketBasis(m) ? o.prob
+    : VALUE_MARKETS.includes(o.market) && validP(o.power_prob) ? o.power_prob : null);
+  /* Seçenek satırlarının (En iyi 3, maç ve Değerli > Tüm seçenekler) olasılığı = değerin hesaplandığı olasılık, böylece
+     olasılık × oran − 1 her zaman Değer sütunudur. Futbolda marjsız piyasa (power_prob yoksa null: satırda olasılık ve değer
+     yok); harman olasılığı sadece TAHMİN başlığında ve barda (2026-11-29). NBA ve diğer ligler gösterilen olasılıkla. */
+  const rowProb = valueProb;
   const bandOf = (ev) => (ev >= PLAY - EPS ? "play" : ev >= CLOSE - EPS ? "close" : "skip");
   /* Değerin sıfırlandığı oran (1 ÷ olasılık), iki ondalık, yukarı yuvarlanır: 1/0,32 = 3,125 → 3,13. */
   const breakEven = (p) => (p > 0 ? Math.ceil(Math.round(10000 / p) / 100 - EPS) / 100 : null);
@@ -50,28 +63,32 @@ const Decide = (() => {
   }
 
   /* Maçın seçenekleri, iddaa oranı ve değeriyle. ctx: {price(matchId, key) → iddaa oranı|null, options(m) → seçenekler,
-     minor(m) → bool}. counts: değer hesabına girer mi (türetilmiş KG / doğrulanmamış değil). */
+     minor(m) → bool}. counts: değer hesabına girer mi (türetilmiş KG / doğrulanmamış değil; futbolda power_prob'u var).
+     prob = sitede gösterilen olasılık; vprob = değerin hesaplandığı olasılık (futbolda marjsız piyasa). */
   function rated(m, ctx) {
     const minor = !!(ctx.minor && ctx.minor(m));
     return (ctx.options(m) || []).filter((o) => o.prob > 0).map((o) => {
       const price = ctx.price(m.id, o.key);
-      const counts = !minor && !o.unverified && !isDerived(o);
-      const ev = price != null && counts ? o.prob * price - 1 : null;
-      return { option: o, prob: o.prob, price: price ?? null, ev, counts, src: price != null ? "iddaa" : null };
+      const vprob = valueProb(m, o);
+      const counts = !minor && !o.unverified && !isDerived(o) && vprob != null;
+      const ev = price != null && counts ? vprob * price - 1 : null;
+      return { option: o, prob: marketBasis(m) ? vprob : o.prob, vprob, price: price ?? null, ev, counts,
+        src: price != null ? "iddaa" : null };
     });
   }
 
   /* KARAR: iddaa oranı olan (değer hesabına giren) seçenekler arasında en yüksek değerli. Eşitlikte yüksek olasılık.
+     prob = değerin olasılığı (futbolda marjsız piyasa; basis "market"), gösterilen olasılık option.prob'da.
      band: play | close | skip | none (hiç iddaa oranı yok) | started (başlamış/bitmiş) | minor (doğrulanmamış model). */
   function verdict(m, ctx) {
     if (m.score != null || ctx.started(m)) return { band: "started" };
     if (ctx.minor && ctx.minor(m)) return { band: "minor" };
     const c = rated(m, ctx).filter((r) => r.ev != null);
     if (!c.length) return { band: "none" };
-    c.sort((x, y) => y.ev - x.ev || y.prob - x.prob);
+    c.sort((x, y) => y.ev - x.ev || y.vprob - x.vprob);
     const b = c[0];
-    return { band: bandOf(b.ev), option: b.option, prob: b.prob, price: b.price, ev: b.ev, required: 1 / b.price,
-      breakEven: breakEven(b.prob) };
+    return { band: bandOf(b.ev), option: b.option, prob: b.vprob, price: b.price, ev: b.ev, required: 1 / b.price,
+      breakEven: breakEven(b.vprob), basis: marketBasis(m) ? "market" : "shown" };
   }
   /* Listedeki karar noktası: verdict bandı; başlamış, bitmiş ve diğer lig maçında nokta yok (null). */
   function matchBand(m, ctx) {
@@ -84,13 +101,26 @@ const Decide = (() => {
   /* %90 ve üstü olasılıklı uç çizgiler (Alt 6.5 gibi) "en iyi" listesinde gösterilmez: oranı ~1,05, oynamaya değmez (2026-11-27). */
   const EXTREME = 0.9;
   function bestOptions(m, ctx, sort, n) {
-    const rows = rated(m, ctx).filter((r) => r.prob < EXTREME - EPS);
+    const rows = rated(m, ctx).filter((r) => r.prob != null && r.prob < EXTREME - EPS);
     const odds = (r) => r.price ?? r.option.price ?? 0;
     const noIddaa = (x, y) => (x.price == null) - (y.price == null); // iddaa oranı olmayanlar her sıralamada sona
     const cmp = sort === "prob" ? (x, y) => y.prob - x.prob
       : sort === "odds" ? (x, y) => noIddaa(x, y) || odds(y) - odds(x) || y.prob - x.prob
         : (x, y) => (x.ev == null) - (y.ev == null) || (x.ev != null ? y.ev - x.ev : 0) || y.prob - x.prob;
     return rows.sort(cmp).slice(0, n == null ? 3 : n);
+  }
+
+  /* Bugün listesindeki model farkı rozeti: modelin piyasadan en çok ayrıldığı MS sonucu (|fark| ≥ edge) → {outcome, d, o}.
+     Sadece NBA: futbolda Değerli/KARAR modelsiz (§44, 2026-11-29), fark maç detayında bilgi olarak kalır. */
+  function listEdge(m, edge) {
+    if (!m || m.sport !== "basketball") return null;
+    let best = null;
+    for (const o of m.options || []) {
+      if (o.market !== "h2h" || o.model_prob == null || o.market_prob == null) continue;
+      const d = o.model_prob - o.market_prob;
+      if (Math.abs(d) >= edge && (!best || Math.abs(d) > Math.abs(best.d))) best = { outcome: o.outcome, d, o };
+    }
+    return best;
   }
 
   /* Günün özeti. rows: options.js satırları (seçili gün + spor; başlamamış). Sadece iddaa'dan (otomatik ya da elle) oranı
@@ -102,6 +132,16 @@ const Decide = (() => {
     const good = c.filter((r) => r.ev >= PLAY - EPS);
     if (good.length) return { state: "value", count: good.length, top: good.slice(0, 2), nearest: null };
     return { state: "none", count: 0, top: [], nearest: { ...c[0], breakEven: breakEven(c[0].prob) } };
+  }
+  /* Futbol günün özeti (2026-11-29): Hunt.scan sonucundan (fiyat avıyla aynı satırlar: maç × pazar başına en iyi, marjsız
+     piyasa olasılığı) daySummary biçimi. rows = eşiği geçenler, near = geçmeyenler (ikisi de değere göre sıralı). */
+  function huntDaySummary(scan) {
+    const row = (r) => ({ match: r.match, key: r.key, home: r.home, away: r.away, pick: r.pick, price: r.iddaa, prob: r.prob,
+      ev: r.edge, src: r.src });
+    const rows = (scan && scan.rows) || [], near = (scan && scan.near) || [];
+    if (rows.length) return { state: "value", count: rows.length, top: rows.slice(0, 2).map(row), nearest: null };
+    if (near.length) { const r = row(near[0]); return { state: "none", count: 0, top: [], nearest: { ...r, breakEven: breakEven(r.prob) } }; }
+    return { state: "nodata", count: 0, top: [], nearest: null };
   }
 
   /* ---------- §40 Aşama 2: maç detayı metinleri (DOM'suz) ---------- */
@@ -164,7 +204,7 @@ const Decide = (() => {
     return { ...base,
       text: v.band === "play" ? `En iyi seçenek ${pick}; iddaa oranı yeterli.`
         : v.band === "close" ? `En iyi seçenek ${pick}; iddaa oranı biraz düşük.` : `En iyi seçenek bile ${pick}; iddaa oranı çok düşük.`,
-      boxes: [{ label: "Bizim", value: pctInt(v.prob) }, { label: "Gereken", value: pctOne(v.required) },
+      boxes: [{ label: v.basis === "market" ? "Piyasa" : "Bizim", value: pctInt(v.prob) }, { label: "Gereken", value: pctOne(v.required) },
         { label: `iddaa ${fx(v.price, 2)}`, value: signedPct(v.ev), good: v.band === "play" }],
       note: v.band === "play" ? `Oran ${fx(v.breakEven, 2)} altına düşerse değer kalmaz.` : `Oran ${fx(v.breakEven, 2)} ve üstüne çıkarsa artıya geçer.` };
   }
@@ -289,11 +329,13 @@ const Decide = (() => {
      Değer sadece iddaa oranı varken ve seçenek türetilmiş / doğrulanmamış / diğer lig değilken hesaplanır. */
   /* ＋ düğmesi etkin mi: §41 korner sadece iddaa oranıyla kupona girer (yurtdışı oranla değil); diğerleri addable ya da diğer lig. */
   const canAdd = (o, iddaaPrice, minor) => (o.market.startsWith("corners_") ? iddaaPrice != null && iddaaPrice > 1 : !!(o.addable || minor));
+  /* flags.prob: satırın olasılığı (rowProb; verilmezse o.prob). null → değer yok. */
   function rowView(o, price, flags) {
     const f = flags || {};
+    const p = f.prob !== undefined ? f.prob : o.prob;
     const has = price != null && price > 1;
-    const ev = has && !f.minor && !f.derived && !f.unverified ? o.prob * price - 1 : null;
-    return { prob: o.prob, required: has ? 1 / price : null, ev, band: ev == null ? "none" : bandOf(ev), src: has ? "iddaa" : null };
+    const ev = has && p != null && !f.minor && !f.derived && !f.unverified ? p * price - 1 : null;
+    return { prob: p, required: has ? 1 / price : null, ev, band: ev == null ? "none" : bandOf(ev), src: has ? "iddaa" : null };
   }
   /* Tüm seçenekler satır detayındaki kaynak etiketi (sütun başlığı her tabloda "Olasılık"): gösterilen olasılık neyin?
      "Model" (diğer lig, NBA'de piyasası olmayan iddaa çizgisi), "Piyasa" (§41 korner ve olasılığı piyasaya eşit her seçenek),
@@ -305,15 +347,19 @@ const Decide = (() => {
     return Math.abs(o.prob - o.market_prob) < 0.0005 ? "Piyasa" : "Harman";
   }
   /* Tüm seçenekler ince başlığı: "Ev – Dep", saat metni, skor (bitti ya da canlı) ve durum. lv = Live.view ya da null. */
-  function thinHead(m, lv, when) {
+  /* prov: data.json provisional_results kaydı (akşam işinin API-Football skoru); canlı akışta görünen maçta iddaa skoru önce. */
+  function thinHead(m, lv, when, prov) {
     const done = m.score != null;
-    const score = done ? m.score : lv && lv.state !== "gone" && lv.score ? lv.score : null;
-    const status = done ? "bitti" : !lv ? null : lv.state === "ended" ? (lv.certain ? "bitti (geçici)" : "muhtemelen bitti")
-      : lv.state === "gone" ? "sonuç bekleniyor" : lv.state === "ht" ? lv.label : `canlı ${lv.label}`;
+    const p = !done && prov && typeof prov.score === "string" ? prov : null;
+    const onFeed = !!lv && lv.state !== "gone";
+    const score = done ? m.score : onFeed && lv.score ? lv.score : !onFeed && p ? p.score : null;
+    const status = done ? "bitti" : !onFeed && p ? `bitti (geçici${p.status === "aet" ? ", 90 dk" : ""})` : !lv ? null
+      : lv.state === "ended" ? (lv.certain ? "bitti (geçici)" : "muhtemelen bitti")
+        : lv.state === "gone" ? "sonuç bekleniyor" : lv.state === "ht" ? lv.label : `canlı ${lv.label}`;
     return { teams: `${m.home} – ${m.away}`, when, score: score ? String(score).replace("-", "–") : null, status, live: !done && !!lv && (lv.state === "live" || lv.state === "ht") };
   }
 
-  return { PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, liveCount, isLive, headline, verdict, matchBand, bestOptions, daySummary,
+  return { PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, headline, verdict, matchBand, bestOptions, listEdge, daySummary, huntDaySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();

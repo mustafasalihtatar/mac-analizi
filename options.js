@@ -8,7 +8,8 @@ const Options = (() => {
   const GROUPS = { h2h: "result", double_chance: "double", totals: "totals", btts: "btts", handicap3: "handicap", spreads: "handicap" };
 
   /* Maçlardan satırlar. ctx: {now, dayOf(m) → 0|1|2|null, extra(m) → [ek seçenek], price(m, o) → iddaa oranı|null,
-     source(m, o) → "elle"|"iddaa"|null, status(m, o) → "ok"|"closed"|"absent"|"unknown"}.
+     source(m, o) → "elle"|"iddaa"|null, status(m, o) → "ok"|"closed"|"absent"|"unknown", prob(m, o) → satırın olasılığı
+     (isteğe bağlı; app.js Decide.rowProb: futbolda marjsız piyasa, olasılığı olmayan satır listeye girmez; yoksa o.prob)}.
      Başlamış, biten (skoru olan) ve gösterilen 3 günün dışındaki maçlar girmez. Oran: iddaa, yoksa yurtdışı; ikisi de
      yoksa (ya da diğer liglerde iddaa oranı yoksa) satır yok. Doğrulanmamış olasılık (diğer ligler, NBA ek çizgileri) → bant
      "model" (renk yok). */
@@ -22,7 +23,8 @@ const Options = (() => {
       const minor = m.sport === "minor";
       for (const o of (m.options || []).concat(ctx.extra(m) || [])) {
         const group = GROUPS[o.market];
-        if (!group || !(o.prob > 0)) continue;
+        const p = ctx.prob ? ctx.prob(m, o) : o.prob;
+        if (!group || !(p > 0)) continue;
         const iddaa = ctx.price(m, o);
         const price = iddaa ?? (minor ? null : o.price ?? null);
         if (price == null) continue;
@@ -30,12 +32,12 @@ const Options = (() => {
         // §39 türetilmiş KG (gerçek KG oranı yok): satır görünür ama değer hesabına girmez (BD, gereken farkı, bant yok)
         const derived = o.market === "btts" && o.market_src === "derived";
         const required = Iddaa.required(price);
-        const ev = derived ? null : Iddaa.expectedValue(o.prob, price);
+        const ev = derived ? null : Iddaa.expectedValue(p, price);
         const band = derived ? null : Iddaa.evBand(ev);
         rows.push({ key: o.key, match: m.id, sport: m.sport === "basketball" ? "basketball" : "football", minor,
           competition: m.competition, kickoff: m.kickoff, day, home: m.home, away: m.away, pick: o.pick, market: o.market,
-          group, line: o.line ?? null, prob: o.prob, price, src: iddaa != null ? ctx.source(m, o) || "iddaa" : "yurtdışı",
-          required, gap: required == null || derived ? null : o.prob - required, ev, band: band && unverified ? "model" : band,
+          group, line: o.line ?? null, prob: p, price, src: iddaa != null ? ctx.source(m, o) || "iddaa" : "yurtdışı",
+          required, gap: required == null || derived ? null : p - required, ev, band: band && unverified ? "model" : band,
           unverified, derived, status: ctx.status(m, o), addable: !!o.addable || minor, option: o });
       }
     }

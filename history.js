@@ -162,6 +162,14 @@ const History = (() => {
     return changed;
   }
 
+  /* data.json "provisional_results" (akşam işinin API-Football skoru, normal süre; [{id, score, status, at}]) →
+     applyProvisional girdisi. Sadece normal süresi biten maç ("finished"); uzatmalı kupa maçı ("aet") resmi sonuçtaki gibi
+     otomatik sonuçlanmaz. Skor kesin (maç bitti), resmi sonuç sabah LFA'dan gelince applyResults geçiciyi siler. */
+  function provisionalItems(list) {
+    return (list || []).filter((x) => x && typeof x.id === "string" && x.status === "finished" && parseScore(x.score))
+      .map((x) => ({ id: x.id, score: String(x.score), certain: true }));
+  }
+
   /* data.json "results" ([{id, score, status}]) → bekleyen seçimlere skor/durum yazar. Kaydedilen değer kalıcı:
      sonuç 7 gün sonra listeden düşse de kupon sonuçlanmış kalır. Değişen kupon sayısını döner. */
   function applyResults(store, results) {
@@ -325,7 +333,7 @@ const History = (() => {
   }
   const serialize = (store) => JSON.stringify({ version: VERSION, budget: store.budget, coupons: store.coupons }, null, 1);
 
-  return { VERSION, TYPES, TYPE_NAMES, normType, detectType, parseKey, parseScore, legFromScore, legResult, legBasis, legProvisional, needsManual,
+  return { VERSION, TYPES, TYPE_NAMES, normType, detectType, parseKey, parseScore, legFromScore, legResult, legBasis, legProvisional, needsManual, provisionalItems,
     settle, applyResults, applyProvisional, withdrawProvisional, monthKey, summarize, byType, calibration, budgetState, makeCoupon, emptyStore, parseStore,
     mergeStores, serialize };
 })();
