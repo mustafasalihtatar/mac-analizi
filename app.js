@@ -2471,7 +2471,7 @@ function builderCard(day, render) {
     h("button", { type: "button", class: "btn sm ghost", "aria-label": "Olasılığı 5 puan azalt", disabled: s.minProb <= 0.1 + 1e-9,
       onclick: () => set({ minProb: Math.round((s.minProb - 0.05) * 100) / 100 }) }, "−"),
     h("b", { "aria-live": "polite" }, `%${Math.round(s.minProb * 100)}`),
-    h("button", { type: "button", class: "btn sm ghost", "aria-label": "Olasılığı 5 puan artır", disabled: s.minProb >= 0.9 - 1e-9,
+    h("button", { type: "button", class: "btn sm ghost", "aria-label": "Olasılığı 5 puan artır", disabled: s.minProb >= Coupons.BUILDER_MAX_PROB - 1e-9,
       onclick: () => set({ minProb: Math.round((s.minProb + 0.05) * 100) / 100 }) }, "＋"));
   const markets = h("div", { class: "bchips", role: "group", "aria-label": "Pazarlar" }, Coupons.BUILDER_MARKETS.map((k) =>
     h("button", { type: "button", class: "chip", "aria-pressed": s.markets.includes(k),

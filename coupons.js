@@ -5,6 +5,18 @@
 
 const Coupons = (() => {
   const FRESH_MS = 6 * 3600 * 1000; // son başarılı iddaa çekimi bundan eskiyse oranlar "yok" sayılır
+  /* Olasılığı bu ve üstü uç çizgiler (Alt 7.5 gibi, oran ~1,01) Düşük risk, Riskli ve "Kendi kuponunu oluştur"a girmez
+     (2026-12-01). decide.js EXTREME ve sunucudaki CouponRules.max_prob ile aynı (tests/test_coupons.py denetler); kurallar
+     data.json coupon_limits[kind].max_prob ile gelir, yoksa bu. */
+  const EXTREME = 0.9;
+  const EPS = 1e-9;
+  const notExtreme = (e, lim) => e.prob < ((lim && lim.max_prob) || EXTREME) - EPS;
+  /* Tipin seçim süzgeci (sunucudaki _safe_ok / _risky_ok ile aynı; oran burada iddaa oranı, yoksa yurtdışı). */
+  function legOk(kind, e, lim) {
+    if (kind === "safe") return e.prob >= lim.min_prob && e.price >= (lim.min_price || 1) - EPS && notExtreme(e, lim);
+    if (kind === "risky") return e.prob >= lim.min_prob && notExtreme(e, lim);
+    return e.prob >= (lim.min_prob || 0);
+  }
 
   /* Bültenin kapsadığı gün mü: günün başı bültenin en geç maçından sonra değilse. coverTo yoksa (eski durum kaydı) kapsıyor. */
   function dayCovered(dayStartMs, coverToMs) {
@@ -37,13 +49,13 @@ const Coupons = (() => {
      döner (sitede "daha az maçla" gösterilir). */
   function pick(kind, entries, limits) {
     if (kind === "safe") {
-      const pool = bestPerMatch(entries.filter((e) => e.prob >= limits.min_prob), (e) => e.prob);
+      const pool = bestPerMatch(entries.filter((e) => legOk("safe", e, limits)), (e) => e.prob);
       return pool.sort(byKeyDesc((e) => e.prob)).slice(0, limits.max);
     }
     if (kind === "risky") {
       const score = (e) => e.prob * e.price;
       const [lo, hi] = limits.target;
-      const pool = bestPerMatch(entries.filter((e) => e.prob >= limits.min_prob), score).sort(byKeyDesc(score));
+      const pool = bestPerMatch(entries.filter((e) => legOk("risky", e, limits)), score).sort(byKeyDesc(score));
       const out = [];
       let total = 1;
       for (const e of pool) {
@@ -176,7 +188,7 @@ const Coupons = (() => {
     const first = { ...build(kind, coupon, limits, ctx), server: true };
     const lim = (limits || {})[kind];
     if (!lim || !first.legs.length) return [first];
-    const entries = poolEntries(coupon, ctx).filter((e) => e.prob >= lim.min_prob);
+    const entries = poolEntries(coupon, ctx).filter((e) => legOk(kind, e, lim));
     const opts = kind === "safe" ? { min: first.legs.length, max: first.legs.length, score: "ev", limit: LIMIT + 1 }
       : { min: lim.min, max: lim.max, minOdds: lim.target ? lim.target[0] : 1, maxOdds: lim.target ? lim.target[1] : Infinity, score: "ev", limit: LIMIT + 1 };
     const seen = keySet(first.legs);
@@ -194,6 +206,8 @@ const Coupons = (() => {
   }
 
   /* ---------- kendi kuponunu oluştur ---------- */
+  /* Oluşturucunun en az olasılık üst sınırı: uç çizgiler (≥ EXTREME) girmediği için %85. */
+  const BUILDER_MAX_PROB = 0.85;
   const BUILDER_MARKETS = ["h2h", "double_chance", "totals", "btts", "corners", "nba"];
   const builderDefaults = () => ({ minOdds: 2, maxOdds: 5, min: 2, max: 4, minProb: 0.3, markets: ["h2h", "double_chance"], onlyValue: false,
     allowForeign: false }); // allowForeign: iddaa oranı olmayan seçimler yurtdışı oranla girsin mi (varsayılan hayır)
@@ -209,7 +223,7 @@ const Coupons = (() => {
     s.maxOdds = num(o.maxOdds, 1.01, 1000, d.maxOdds);
     s.min = Math.round(num(o.min, 1, MAX_LEGS, d.min));
     s.max = Math.round(num(o.max, 1, MAX_LEGS, d.max));
-    s.minProb = Math.round(num(o.minProb, 0.1, 0.9, d.minProb) * 100) / 100;
+    s.minProb = Math.round(num(o.minProb, 0.1, BUILDER_MAX_PROB, d.minProb) * 100) / 100;
     if (Array.isArray(o.markets)) s.markets = BUILDER_MARKETS.filter((m) => o.markets.includes(m));
     if (typeof o.onlyValue === "boolean") s.onlyValue = o.onlyValue;
     if (typeof o.allowForeign === "boolean") s.allowForeign = o.allowForeign;
@@ -225,8 +239,9 @@ const Coupons = (() => {
     if (s.min > s.max) return fail("En az maç sayısı en çok maç sayısından büyük.");
     if (!s.markets.length) return fail("En az bir pazar seç.");
     let pool = (entries || []).filter((e) => !e.derived && s.markets.includes(e.group) && e.prob >= s.minProb - 1e-9 && e.price > 1
+      && notExtreme(e) // 2026-12-01 uç çizgiler (≥ %90) girmez
       && !(e.group === "corners" && e.src === "yurtdışı")); // §41 korner sadece iddaa oranıyla (sadece piyasa, model yok)
-    if (!pool.length) return fail(`Seçilen pazarlarda olasılığı %${Math.round(s.minProb * 100)} ve üstü seçenek yok.`);
+    if (!pool.length) return fail(`Seçilen pazarlarda olasılığı %${Math.round(s.minProb * 100)} ve üstü seçenek yok (%${Math.round(EXTREME * 100)} ve üstü uç çizgiler hariç).`);
     if (!s.allowForeign) {
       pool = pool.filter((e) => e.src !== "yurtdışı");
       if (!pool.length) return fail("iddaa oranı olan seçenek yok; \"iddaa oranı olmayanları da kullan\" anahtarını açabilirsin.");
@@ -242,8 +257,8 @@ const Coupons = (() => {
     return { list, reason: null };
   }
 
-  return { FRESH_MS, dayCovered, legStatus, pick, build, combos, poolEntries, suggestions, rankNote, BUILDER_MARKETS, builderDefaults,
-    parseBuilder, serializeBuilder, custom };
+  return { FRESH_MS, EXTREME, legOk, dayCovered, legStatus, pick, build, combos, poolEntries, suggestions, rankNote, BUILDER_MARKETS, builderDefaults,
+    parseBuilder, serializeBuilder, custom, BUILDER_MAX_PROB };
 })();
 
 if (typeof module !== "undefined") module.exports = Coupons;
