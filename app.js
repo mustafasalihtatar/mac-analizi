@@ -810,17 +810,22 @@ function viewToday(root) {
   const liveChip = nLive ? h("button", { type: "button", class: "chip chip-live", "aria-pressed": !!state.liveOnly,
     "aria-label": `Sadece canlı maçlar (${nLive})`, onclick: () => { state.liveOnly = !state.liveOnly; render(); } },
   h("span", { class: "ldot", "aria-hidden": "true" }), `Canlı · ${nLive}`) : null;
+  // "En olası" (2026-12-01): günün başlamamış maçlarından en olası 10 seçenek (iddaa ≥ 1,40); diğer liglerde yok
+  if (state.sport === "minor" || state.liveOnly) state.likelyOnly = false;
+  const likelyChip = state.sport === "minor" || state.liveOnly ? null : h("button", { type: "button", class: "chip chip-likely", "aria-pressed": !!state.likelyOnly,
+    "aria-label": "Günün en olası 10 seçeneği", onclick: () => { state.likelyOnly = !state.likelyOnly; render(); } }, "En olası");
   const kids = [h("header", { class: "hd" },
     h("div", { class: "title-row" },
       h("div", { class: "title-col" }, h("h1", { class: "title" }, day ? dayName(day, state.sport) : "Bugün"), day ? todaySub(day, n) : null),
       h("a", { class: "gear", href: "#/ayarlar", "aria-label": "Ayarlar" }, icon("gear", 22, 1.8))),
-    h("div", { class: "chips", role: "group", "aria-label": "Spor ve gün" }, liveChip, sportChips(render),
+    h("div", { class: "chips", role: "group", "aria-label": "Spor ve gün" }, liveChip, likelyChip, sportChips(render),
       !state.liveOnly && days().length > 1 ? [h("span", { class: "chip-sep", "aria-hidden": "true" }), ...dayChipList(render)] : null))];
   const warn = oddsWarning();
   if (warn) kids.push(warn);
-  if (day && !state.liveOnly) kids.push(daySummaryCard(day));
+  if (day && state.likelyOnly) kids.push(likelyDayCard(day));
+  else if (day && !state.liveOnly) kids.push(daySummaryCard(day));
   if (!n) kids.push(h("p", { class: "empty" }, "Bu gün için maç yok."));
-  else {
+  else if (!state.likelyOnly) {
     const groups = [];
     for (const m of list) {
       if (!groups.length || groups[groups.length - 1].comp !== m.competition) groups.push({ comp: m.competition, list: [] });
@@ -839,7 +844,7 @@ function viewToday(root) {
         card(g.list.map(matchRow))));
     }
   }
-  kids.push(h("p", { class: "foot" }, state.sport === "minor" ? "Sayılar yüzde, sadece kendi modelden (doğrulanmamış)."
+  if (!state.likelyOnly) kids.push(h("p", { class: "foot" }, state.sport === "minor" ? "Sayılar yüzde, sadece kendi modelden (doğrulanmamış)."
     : `Sayılar bizim tahminimiz (%)${state.sport === "basketball" ? ", uzatmalar dahil" : ""}. En olası sonuç kalın.`),
   state.sport === "minor" ? null : h("p", { class: "foot legend" }, "iddaa kararı: ",
     ["play", "close", "skip", "none"].map((b) => h("span", { class: "lg-item" }, h("span", { class: `vdot ${b}`, "aria-hidden": "true" }),
@@ -1073,6 +1078,45 @@ function bestCard(m, render) {
     rows.length ? rows.map(row) : h("p", { class: "empty-sm", style: "padding:12px 16px" }, "Bu maç için seçenek yok."),
     h("a", { class: "lnk ball", href: matchHref(m.id, true) }, `Tüm seçenekler (${m.sport === "basketball" ? "Sonuç · Sayı" : `Sonuç · Gol${m.corners ? " · Korner" : ""}`} · Takımlar) ›`));
 }
+/* "En olası" (2026-12-01, decide.js mostLikely): iddaa oranı ≥ 1,40, olasılığı en yüksek seçenekler, maç başına aynı pazardan
+   bir seçim. Olasılık = değerin olasılığı (futbolda marjsız piyasa); korner dahil bütün pazarlar. Değer eksiyse kırmızı. */
+const likelyCtx = { ...decideCtx, options: (m) => optsOf(m).concat(cornerOpts(m)) };
+function likelyRows(rows, withMatch) {
+  const cols = h("div", { class: "brow lrow bcols", "aria-hidden": "true" },
+    h("span", {}, "Seçenek"), h("span", {}, "Olasılık"), h("span", {}, "iddaa"), h("span", {}, "Gereken"), h("span", {}, "Değer"));
+  const row = (r) => {
+    const tone = Decide.evTone(r.ev);
+    const label = `${withMatch ? `${r.match.home} – ${r.match.away}, ` : ""}${r.option.pick}: olasılık ${pct(r.prob)}, iddaa ${odds(r.price)}, `
+      + `gereken ${pct(r.required)}, değer ${Iddaa.formatPct(r.ev)}`;
+    const kids = [h("span", { class: "bpick lpick" }, withMatch ? h("small", { class: "lmatch" }, `${fmtTime(r.match.kickoff)} · ${r.match.home} – ${r.match.away}`) : null,
+      h("span", {}, r.option.pick)),
+    h("span", { class: "bnum" }, pct(r.prob)), h("span", { class: "bnum" }, odds(r.price)), h("span", { class: "bnum" }, pct(r.required)),
+    h("span", { class: `bnum${tone ? ` ${tone}-t` : ""}` }, Iddaa.formatPct(r.ev))];
+    return withMatch ? h("a", { class: "brow lrow row", href: matchHref(r.match.id), "aria-label": label }, kids)
+      : h("div", { class: "brow lrow row", "aria-label": label }, kids);
+  };
+  return [cols, ...rows.map(row)];
+}
+const LIKELY_NOTE = () => `iddaa oranı ${odds(Decide.LIKELY_MIN_PRICE)} ve üstü; aynı maçta aynı pazardan bir seçim. Gereken = 1 ÷ oran.`;
+function likelyCard(m) {
+  const rows = Decide.mostLikely([m], likelyCtx, 3);
+  return h("section", { class: "card best likely", "aria-label": "En olası 3 seçenek" },
+    h("div", { class: "bhead" }, h("p", { class: "eyebrow" }, "En olası 3")),
+    rows.length ? likelyRows(rows, false)
+      : h("p", { class: "empty-sm", style: "padding:4px 16px 8px" }, `iddaa oranı ${odds(Decide.LIKELY_MIN_PRICE)} ve üstü seçenek yok.`),
+    h("p", { class: "lnote" }, LIKELY_NOTE()));
+}
+function likelyDayCard(day) {
+  const upcoming = day.matches.filter((m) => !isDone(m) && !started(m));
+  const rows = Decide.mostLikely(upcoming, likelyCtx, 10, { perMatch: true });
+  return h("section", { class: "card best likely", "aria-label": "Günün en olası 10 seçeneği" },
+    h("div", { class: "bhead" }, h("p", { class: "eyebrow" }, `En olası ${rows.length || 10}`)),
+    rows.length ? likelyRows(rows, true)
+      : h("p", { class: "empty-sm", style: "padding:4px 16px 8px" }, upcoming.length
+        ? `Başlamamış maçlarda iddaa oranı ${odds(Decide.LIKELY_MIN_PRICE)} ve üstü seçenek yok${iddaaAutoOn() ? "" : " (otomatik iddaa çekme kapalı)"}.`
+        : "Bu günün başlamamış maçı yok."),
+    h("p", { class: "lnote" }, `iddaa oranı ${odds(Decide.LIKELY_MIN_PRICE)} ve üstü; her maçın en olası seçeneği. Gereken = 1 ÷ oran.${state.sport === "football" ? " Olasılık marjsız piyasa." : ""}`));
+}
 /* Açılır bölüm: başlık + tek satır özet; içerik ilk açılışta kurulur. */
 function acc(title, sub, build, open, onToggle) {
   let built = false;
@@ -1149,7 +1193,7 @@ function viewMatchSummary(root, id, from, opts) {
   if (m.report) main.push(karneCard(m));
   // başlamış maçta iddaa'nın canlı oranı sitede yok: KARAR "Maç başladı" der, en iyi 3 / ＋ gösterilmez (2026-11-27)
   const decides = !isDone(m) && (m.sport === "basketball" || isMinor(m) || !!m.expected);
-  if (decides) main.push(verdictCard(m), started(m) ? null : bestCard(m, render));
+  if (decides) main.push(verdictCard(m), started(m) ? null : bestCard(m, render), started(m) || isMinor(m) ? null : likelyCard(m));
   if (!decides || started(m)) main.push(h("a", { class: "lnk ball", href: matchHref(m.id, true) }, "Tüm ayrıntılar ›"));
   const accs = summaryAccs(m, wide);
   const body = wide ? [h("div", { class: "dgrid qgrid" }, h("div", { class: "dcol" }, main), h("div", { class: "dcol" }, accs))]

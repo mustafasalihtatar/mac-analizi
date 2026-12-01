@@ -777,6 +777,18 @@ details.more p { line-height: 1.45; margin-bottom: 8px; }
 .badd:disabled { color: var(--muted); border-style: dashed; opacity: .6; cursor: not-allowed; }
 .lnk.ball { display: flex; align-items: center; min-height: 48px; padding: 0 16px; border-top: 1px solid var(--line); font-size: 14px; }
 main > .lnk.ball, .dcol > .lnk.ball { border: 0; background: var(--surface); border-radius: 16px; }
+/* "En olası" kartı (2026-12-01): seçim · olasılık · iddaa · gereken · değer; Bugün'de satır maça bağlantı, üstünde maç adı. */
+.brow.lrow { grid-template-columns: minmax(0, 1fr) 40px 40px 48px 52px; padding-right: 12px; }
+a.brow.lrow { color: var(--text); text-decoration: none; }
+.lpick { flex-direction: column; align-items: flex-start; gap: 1px; }
+.lmatch { font-size: 12px; font-weight: 500; color: var(--muted); }
+.lnote { margin: 0; padding: 6px 16px 12px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.likely { container-type: inline-size; }
+@container (max-width: 330px) {
+  .brow.lrow { grid-template-columns: minmax(0, 1fr) 34px 38px 40px 56px; gap: 3px; padding-left: 12px; padding-right: 6px; }
+  .brow.lrow.bcols { font-size: 10px; }
+  .brow.lrow .bnum { font-size: 12.5px; }
+}
 /* §41 Tüm seçenekler tek satırı: En iyi 3 satırı + gereken sütunu; seçime dokununca altında detay (iddaa girişi). */
 .orow { grid-template-columns: minmax(0, 1fr) 40px 40px 56px 56px 44px; }
 .orow-w + .orow-w { border-top: 1px solid var(--line); }

@@ -110,6 +110,30 @@ const Decide = (() => {
     return rows.sort(cmp).slice(0, n == null ? 3 : n);
   }
 
+  /* "En olası" (2026-12-01): iddaa oranı ≥ LIKELY_MIN_PRICE olan, değer hesabına giren (türetilmiş KG / doğrulanmamış / diğer
+     lig değil; futbolda power_prob'u var) seçenekler, olasılığa (= değerin olasılığı) göre; maç başına aynı pazardan en fazla
+     bir seçim (pazar = option.market: h2h, double_chance, totals, btts, corners_totals, …). matches: başlamamış maçlar
+     (çağıran süzer; başlamış/bitmiş/diğer lig burada da atlanır). opts.perMatch: maç başına tek seçim, o maçın en olası
+     seçeneği (Bugün'deki günün listesi, 2026-12-01). Dönen satır: {match, option, prob, price, required, ev, band}. */
+  const LIKELY_MIN_PRICE = 1.4;
+  function mostLikely(matches, ctx, n, opts) {
+    const perMatch = !!(opts && opts.perMatch);
+    const best = new Map();
+    for (const m of matches || []) {
+      if (m.score != null || (ctx.started && ctx.started(m)) || (ctx.minor && ctx.minor(m))) continue;
+      for (const r of rated(m, ctx)) {
+        if (!r.counts || r.price == null || r.price < LIKELY_MIN_PRICE - EPS) continue;
+        const k = perMatch ? m.id : `${m.id}|${r.option.market}`, cur = best.get(k);
+        if (!cur || r.vprob > cur.prob + EPS || (Math.abs(r.vprob - cur.prob) <= EPS && r.ev > cur.ev)) {
+          best.set(k, { match: m, option: r.option, prob: r.vprob, price: r.price, required: 1 / r.price, ev: r.ev, band: bandOf(r.ev) });
+        }
+      }
+    }
+    return [...best.values()].sort((x, y) => y.prob - x.prob || y.ev - x.ev).slice(0, n == null ? 3 : n);
+  }
+  /* Değer rengi: eksi kırmızı ("bad"), oynanabilir eşiği (+%2) ve üstü yeşil ("good"), arası renksiz (null). */
+  const evTone = (ev) => (ev == null ? null : ev < -EPS ? "bad" : ev >= PLAY - EPS ? "good" : null);
+
   /* Bugün listesindeki model farkı rozeti: modelin piyasadan en çok ayrıldığı MS sonucu (|fark| ≥ edge) → {outcome, d, o}.
      Sadece NBA: futbolda Değerli/KARAR modelsiz (§44, 2026-11-29), fark maç detayında bilgi olarak kalır. */
   function listEdge(m, edge) {
@@ -359,7 +383,7 @@ const Decide = (() => {
     return { teams: `${m.home} – ${m.away}`, when, score: score ? String(score).replace("-", "–") : null, status, live: !done && !!lv && (lv.state === "live" || lv.state === "ht") };
   }
 
-  return { PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, headline, verdict, matchBand, bestOptions, listEdge, daySummary, huntDaySummary,
+  return { PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();
