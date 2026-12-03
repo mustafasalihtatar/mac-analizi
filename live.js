@@ -185,11 +185,12 @@ const Live = (() => {
 
   /* v: Live.view (null = tabloda yok); seen: {score} | null. Akışta (canlı, İY, bitti) olan maçın kendi etiketi var → null. */
   /* prov: data.json provisional_results kaydı ({score, status}) — akşam işinin API-Football skoru (normal süre); varsa süre
-     eşiği beklenmez (maç bitti), "son görülen" yerine geçer. Uzatmalı maçta skor 90 dakikanın. */
+     eşiği beklenmez (maç bitti), "son görülen" yerine geçer. Uzatmalı maçta skor 90 dakikanın. src "iddaa" = tarayıcının iddaa
+     sonuç isteğinden (§47, results.js). */
   function afterText(kickoffMs, nowMs, sport, v, seen, prov) {
     if (v && v.state !== "gone") return null;
     const ps = prov && typeof prov.score === "string" && /^\d+-\d+$/.test(prov.score) ? prov.score : null;
-    if (ps) return `bitti · ${prov.status === "aet" ? "90 dk " : ""}${ps.replace("-", "–")} (geçici) · resmi sonuç sabah`;
+    if (ps) return `bitti · ${prov.status === "aet" ? "90 dk " : ""}${ps.replace("-", "–")} (geçici${prov.src === "iddaa" ? " · iddaa" : ""}) · resmi sonuç sabah`;
     if (!(nowMs >= kickoffMs + (AFTER_MS[sport] || AFTER_MS.football))) return null;
     const sc = seen && typeof seen.score === "string" && seen.score ? seen.score : null;
     return `bitti · sonuç sabah gelir${sc ? ` · son görülen ${sc.replace("-", "–")}` : ""}`;

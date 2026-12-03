@@ -383,7 +383,14 @@ const Decide = (() => {
     return { teams: `${m.home} – ${m.away}`, when, score: score ? String(score).replace("-", "–") : null, status, live: !done && !!lv && (lv.state === "live" || lv.state === "ht") };
   }
 
-  return { PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
+  /* §47 oranı henüz çekilmemiş maç (data.json no_odds "evening" = yarının maçı, akşam işi çeker; "tomorrow" = 3. gün); seçeneği
+     yok, kupona/Değerli'ye girmez. Gün içi koşu fiyatladıysa (seçenek var) etiket yok. */
+  const NO_ODDS_TEXT = { evening: "oranlar akşam gelir", tomorrow: "oranlar yarın gelir" };
+  function noOddsText(m) {
+    return m && NO_ODDS_TEXT[m.no_odds] && !(m.options && m.options.length) ? NO_ODDS_TEXT[m.no_odds] : null;
+  }
+
+  return { noOddsText, PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();

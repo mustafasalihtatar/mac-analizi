@@ -644,17 +644,96 @@ function liveSection(render, tech) {
       codes.length ? h("span", { class: "muted" }, "Görülen durum kodları: ", codes.map(([k, c]) =>
         `${k}×${c}${Live.KNOWN[sport].includes(Number(k)) ? "" : " (tanınmıyor)"}`).join(", ")) : null);
   };
-  if (tech) return sec("Canlı skor", card(on ? [sportLine("football", "Futbol"), sportLine("basketball", "NBA")]
+  if (tech) return sec("Canlı skor", card(on ? [sportLine("football", "Futbol"), sportLine("basketball", "NBA"), resultsLines()]
     : h("p", { class: "feed-st row muted" }, "Canlı skor kapalı.")));
   return sec("Canlı skor",
     card(
       h("div", { class: "set-row row" }, h("span", {}, "Canlı skoru göster"),
         segmented("Canlı skoru göster", [["on", "Açık"], ["off", "Kapalı"]], on ? "on" : "off",
           (v) => { setLiveOn(v === "on"); render(); }, "sm")),
-      on ? [sportLine("football", "Futbol"), sportLine("basketball", "NBA")] : null),
+      on ? [sportLine("football", "Futbol"), sportLine("basketball", "NBA"), resultsLines()] : null),
     h("p", { class: "sec-note" }, "Canlı skor iddaa'dan bu cihaza, sayfa açıkken ve canlı maç varken en fazla 45 saniyede bir çekilir ",
       "(maç bitmek üzereyse 15 saniyede bir). Biten maçın skoru kuponu geçici sonuçlandırır; resmi sonuç sabah gelir. ",
-      "Tanınmayan durum kodu görülen maçta skor görünür ama kupon sonuçlandırılmaz."));
+      "Tanınmayan durum kodu görülen maçta skor görünür ama kupon sonuçlandırılmaz. ",
+      "Başlamasının üzerinden 2 saat geçip skoru gelmeyen maçın sonucu iddaa'nın sonuç listesinden bu cihaza alınır (geçici)."));
+}
+
+/* ---------- §47 iddaa sonuç isteği (tarayıcıda, results.js) ----------
+   Başlamasının üzerinden 2 sa geçmiş, skoru ve geçici sonucu olmayan maçlar için iddaa'nın sonuç listesi (spor × İstanbul günü,
+   10 dakikada bir en fazla) istenir; bulunan skor bu cihazda saklanır ve geçici sonuç olarak gösterilir, kuponu geçici sonuçlandırır.
+   Canlı skor anahtarına bağlı (kapalıysa istek yok). Sunucu iddaa'ya istek atmaz. */
+const RESULTS_STORE = "macanaliz.iddaa.sonuc.v1";
+const RESULTS_DURUM = "macanaliz.iddaa.sonuc.durum.v1";
+const RESULTS_EVERY_MS = 10 * 60 * 1000;
+const resultsLast = new Map(); // "spor|gün" → son deneme (ms)
+let resultsBusy = false;
+state.iddaaResults = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RESULTS_STORE)) || {}, st = Results.prune(raw, Date.now());
+    localStorage.setItem(RESULTS_STORE, JSON.stringify(st));
+    return st;
+  } catch { return {}; }
+})();
+function loadResultsStatus() {
+  try { const v = JSON.parse(localStorage.getItem(RESULTS_DURUM)); return v && typeof v === "object" ? v : {}; } catch { return {}; }
+}
+/* Bu cihazdaki iddaa skorlarını geçici sonuçlara ekler (akşam işinin API-Football skoru varsa o kalır). */
+function mergeIddaaResults() {
+  const items = Results.asProvisional(state.iddaaResults).filter((r) => !provById.has(r.id) || provById.get(r.id).src === "iddaa");
+  for (const r of items) provById.set(r.id, r);
+  return items;
+}
+async function refreshResults() {
+  if (resultsBusy || !DATA || !liveOn() || document.visibilityState !== "visible") return;
+  const now = Date.now();
+  const groups = Results.pending(DATA, state.iddaaResults, new Set(provById.keys()), now)
+    .filter((g) => now - (resultsLast.get(`${g.sport}|${g.date}`) || 0) >= RESULTS_EVERY_MS);
+  if (!groups.length) return;
+  resultsBusy = true;
+  const st = loadResultsStatus();
+  let changed = false;
+  try {
+    for (const g of groups) {
+      resultsLast.set(`${g.sport}|${g.date}`, now);
+      const x = (st[g.sport] = st[g.sport] || {});
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), IDDAA_TIMEOUT_MS);
+        let res;
+        try { res = await fetch(Results.url(g.sport, g.date), { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: ctrl.signal }); } finally { clearTimeout(timer); }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const p = Results.parse(await res.json(), g.sport);
+        if (!p.ok) throw new Error("beklenmeyen yanıt biçimi");
+        const ours = g.ids.map((id) => byId.get(id)).filter(Boolean).map((r) => r.match);
+        const known = {};
+        for (const id of g.ids) { const l = state.liveIds.get(id); if (l) known[id] = l.iddaaId; }
+        const found = Results.match(p.items, ours, known);
+        const next = Results.remember(state.iddaaResults, found, new Map(ours.map((m) => [m.id, Date.parse(m.kickoff)])), Date.now());
+        if (next !== state.iddaaResults) { state.iddaaResults = next; changed = true; }
+        Object.assign(x, { lastOk: new Date().toISOString(), asked: ours.length, found: Object.keys(found).length, error: null, errorAt: null });
+      } catch (e) { x.error = feedError(e); x.errorAt = new Date().toISOString(); }
+    }
+  } finally {
+    resultsBusy = false;
+    try { localStorage.setItem(RESULTS_DURUM, JSON.stringify(st)); } catch { /* yok sayılır */ }
+  }
+  if (!changed) return;
+  try { localStorage.setItem(RESULTS_STORE, JSON.stringify(state.iddaaResults)); } catch { /* yok sayılır */ }
+  const items = mergeIddaaResults();
+  if (History.applyProvisional(state.history, History.provisionalItems(items), new Date().toISOString())) saveHistory();
+  liveRerender();
+}
+/* Ayarlar > Teknik bilgi: iddaa sonuç isteğinin son durumu. */
+function resultsLines() {
+  const st = loadResultsStatus();
+  const line = (sport, name) => {
+    const x = st[sport];
+    if (!x) return null;
+    return h("div", { class: "feed-st row" }, h("b", {}, `${name} sonuçları`),
+      h("span", {}, x.lastOk ? `Son istek: ${fmtDateTime(x.lastOk)} · ${x.asked || 0} maç soruldu, ${x.found || 0} skor bulundu` : "Henüz istek yok"),
+      x.error ? h("span", { class: "bad" }, `Son hata: ${x.error}${x.errorAt ? ` (${fmtDateTime(x.errorAt)})` : ""}`) : null);
+  };
+  return [line("football", "Futbol"), line("basketball", "NBA")];
 }
 
 /* ---------- kupon geçmişi (localStorage, §27) ---------- */
@@ -679,8 +758,8 @@ function applyResults() {
   try {
     if (!DATA) return;
     const a = History.applyResults(state.history, DATA.results || []);
-    // akşam işinin API-Football skoru: resmi sonucu olmayan seçime geçici sonuç (resmi sonuç sabah gelince silinir)
-    const p = History.applyProvisional(state.history, History.provisionalItems(DATA.provisional_results), new Date().toISOString());
+    // akşam işinin API-Football skoru + bu cihazın iddaa sonuçları (§47): resmi sonucu olmayan seçime geçici sonuç
+    const p = History.applyProvisional(state.history, History.provisionalItems([...provById.values()]), new Date().toISOString());
     if (a || p) saveHistory();
   } catch { /* sonuç uygulanamazsa geçmiş olduğu gibi kalır */ }
 }
@@ -884,16 +963,16 @@ function matchRow(m) {
   const outs = outsOf(m);
   const vals = probs3(m, "prob"); // sitede gösterilen (diğer ligler: model)
   const top = vals ? Math.max(...vals) : null;
-  const e = edgeOf(m), live = started(m);
+  const e = edgeOf(m), live = started(m), no = Decide.noOddsText(m); // §47 3. gün: oranı henüz yok
   const lv = liveOf(m.id), lvOn = lv && lv.state !== "gone"; // §37 canlı skor
-  const band = Decide.matchBand(m, decideCtx);
+  const band = no ? null : Decide.matchBand(m, decideCtx);
   // biten maçı kaçıran telefon (2026-11-28): listede kısa "bitti" + son görülen skor soluk; tam metin aria-label'da
   const pr = live && !lvOn ? provOf(m.id) : null; // akşam işinin API-Football skoru (geçici): soluk değil
   const aft = live && !lvOn ? liveAfter(m) : null, seen = pr ? { score: pr.score } : aft && state.liveSeen[m.id];
   const sc = lvOn ? lv.score.split("-") : seen ? seen.score.split("-") : null;
   const startTxt = aft || (lv ? "sonuç bekleniyor" : "başladı");
   const label = `${lvOn ? `${liveWord(lv)}, ${dash(lv.score)}` : `${fmtTime(m.kickoff)}${live ? `, ${startTxt}` : ""}`}. ${m.home} – ${m.away}. `
-    + (vals ? outs.map((k, i) => `${SHORT[k]} %${Math.round(vals[i] * 100)}`).join(", ") : "Olasılık yok")
+    + (vals ? outs.map((k, i) => `${SHORT[k]} %${Math.round(vals[i] * 100)}`).join(", ") : no || "Olasılık yok")
     + (e ? `. ${edgeLong(e)}` : "") + (band ? `. iddaa: ${Decide.BAND_TEXT[band]}` : "");
   return h("a", { class: "mrow row", href: `#/mac/${encodeURIComponent(m.id)}`, "aria-label": label },
     h("div", { class: outs.length === 2 ? "mrow-top two" : "mrow-top", "aria-hidden": "true" },
@@ -901,7 +980,7 @@ function matchRow(m) {
         : h("span", { class: live ? "time live" : "time" }, fmtTime(m.kickoff), live ? h("small", {}, aft ? "bitti" : startTxt) : bandDot(band)),
       h("div", { class: "teams" }, ["home", "away"].map((s, i) => h("span", { class: "team" }, crest(m, s), h("span", { class: "nm" }, m[s]),
         sc ? h("b", { class: lvOn || pr ? "lscore" : "lscore seen" }, sc[i]) : null)),
-      e ? h("span", { class: "mnote" }, edgeLong(e)) : null),
+      e ? h("span", { class: "mnote" }, edgeLong(e)) : no ? h("span", { class: "mnote soon" }, no) : null),
       vals ? vals.map((p) => h("span", { class: p === top ? "p3 top" : "p3" }, Math.round(p * 100)))
         : outs.map(() => h("span", { class: "p3" }, "–"))));
 }
@@ -1031,7 +1110,7 @@ function sourceTag(m) {
 }
 /* Üst kart: takımlar + form + sıra; ortada canlı/bitti skoru; TAHMİN başlığı; 1-X-2 barı; 3 kutu; kaynak. */
 function qHead(m) {
-  const vals = probs3(m, "prob");
+  const vals = probs3(m, "prob"), noOdds = Decide.noOddsText(m); // §47 3. gün
   const lv = isDone(m) ? null : liveOf(m.id);
   const score = isDone(m) ? m.score : lv && lv.state !== "gone" ? lv.score : null;
   const mid = score ? h("div", { class: "qscore", "aria-label": `Skor ${m.home} ${score.split("-")[0]}, ${m.away} ${score.split("-")[1]}` },
@@ -1040,10 +1119,10 @@ function qHead(m) {
   return h("section", { class: "card qhead", "aria-label": "Tahmin" },
     h("div", { class: "qteams" }, qTeam(m, "home"), mid, qTeam(m, "away")),
     hl ? h("div", { class: "qtitle" }, h("p", { class: "eyebrow" }, isDone(m) ? "Maç öncesi tahmin" : "Tahmin"), h("h2", {}, hl.title), h("p", { class: "qsub" }, hl.sub))
-      : h("p", { class: "qsub" }, "Bu maç için olasılık yok."),
+      : h("p", { class: "qsub" }, noOdds ? `${noOdds[0].toUpperCase()}${noOdds.slice(1)}: olasılıklar maçtan önceki akşam eklenir.` : "Bu maç için olasılık yok."),
     vals ? qBar(m, vals) : null,
-    isDone(m) ? null : h("div", { class: "qtiles" }, qTiles(m)),
-    sourceTag(m));
+    isDone(m) || noOdds ? null : h("div", { class: "qtiles" }, qTiles(m)),
+    noOdds ? null : sourceTag(m));
 }
 function verdictCard(m) {
   const v = Decide.verdict(m, decideCtx), w = Decide.verdictView(v, iddaaAutoOn());
@@ -1191,6 +1270,10 @@ function viewMatchSummary(root, id, from, opts) {
   const aft = !isDone(m) && started(m) ? liveAfter(m) : null; // biten maçı kaçıran telefon (2026-11-28)
   const meta = h("p", { class: "qmeta" }, `${m.competition} · ${fmtWhen(m.kickoff)}${aft ? ` · ${aft}` : ""}`);
   const warn = isMinor(m) ? null : oddsWarning();
+  if (Decide.noOddsText(m)) { // §47 3. gün: oranı henüz yok, sadece başlık ve tek satır
+    root.replaceChildren(top, h("h1", { class: "sr" }, matchLabel(m)), meta, qHead(m));
+    return;
+  }
   const main = [qHead(m)];
   if (m.report) main.push(karneCard(m));
   // başlamış maçta iddaa'nın canlı oranı sitede yok: KARAR "Maç başladı" der, en iyi 3 / ＋ gösterilmez (2026-11-27)
@@ -1211,7 +1294,7 @@ function viewMatchAll(root, id, from, opts) {
   const m = ref.match, nba = m.sport === "basketball";
   if (!state.mtab || state.mtab.id !== id) state.mtab = { id, tab: "result" };
   const render = () => { const y = window.scrollY; viewMatch(root, id, from, opts); window.scrollTo(0, y); };
-  const e = m.expected, done = isDone(m), past = !nba && !e;
+  const e = m.expected, done = isDone(m), past = !nba && !e, noOdds = Decide.noOddsText(m); // §47
   const lv = done ? null : liveOf(m.id); // §37
   const pr = done ? null : provOf(m.id); // akşam işinin API-Football skoru (geçici)
   const th = Decide.thinHead(m, lv, fmtWhen(m.kickoff), pr);
@@ -1229,8 +1312,12 @@ function viewMatchAll(root, id, from, opts) {
       : pr && !(lv && lv.state === "ended") ? "resmi sonuç sabah" : null]
       .filter(Boolean).join(" · ")),
     m.report ? karneCard(m) : null,
-    wide ? null : h("div", { class: "chips mchips", role: "group", "aria-label": "Pazar" }, tabs.map(([v, lab]) => // §41 sekmeler yerine pazar çipleri
+    wide || noOdds ? null : h("div", { class: "chips mchips", role: "group", "aria-label": "Pazar" }, tabs.map(([v, lab]) => // §41 sekmeler yerine pazar çipleri
       h("button", { type: "button", class: "chip", "aria-pressed": v === tab, onclick: () => { if (v !== tab) { state.mtab.tab = v; render(); } } }, lab))));
+  if (noOdds) { // §47 3. gün: oran yok, tek satır
+    root.replaceChildren(top, head, h("p", { class: "empty" }, `${noOdds[0].toUpperCase()}${noOdds.slice(1)}: bu maçın olasılıkları maçtan önceki akşam eklenir.`));
+    return;
+  }
   if (wide) { root.replaceChildren(top, head, ...detailGrid(m, tabs.map(([k]) => k), render), note(isMinor(m))); return; }
   const body = tab === "goals" ? goalsTab(m, render) : tab === "points" ? pointsTab(m, render) : tab === "corners" ? cornersTab(m, render)
     : tab === "teams" ? teamsTab(m) : resultTab(m, render);
@@ -3287,6 +3374,7 @@ async function init() {
     for (const d of DATA[sport] || []) for (const m of d.matches) byId.set(m.id, { match: m, sport });
   }
   for (const r of DATA.provisional_results || []) if (r && typeof r.id === "string") provById.set(r.id, r);
+  mergeIddaaResults(); // §47 bu cihazın iddaa sonuçları
   state.day = firstDay();
   migrateKuponOdds(); // §29
   applyResults(); // §27 biten maçların skorları oynanan kuponlara
@@ -3298,6 +3386,8 @@ async function init() {
   refreshIddaaFeed(); // §34 beklemeden; en fazla 2 saatte bir
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshIddaaFeed(); });
   pollLive(); // §37 canlı maç yoksa istek atmaz
+  refreshResults(); // §47 skoru gecikmiş maç yoksa istek atmaz
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshResults(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollLive(); else clearTimeout(liveTimer); });
 }
 

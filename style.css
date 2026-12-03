@@ -326,6 +326,7 @@ details.more p { line-height: 1.45; margin-bottom: 8px; }
 .lnk.strong { display: inline-flex; align-items: center; min-height: 44px; margin: -6px 0 -12px; font-size: 15px; align-self: flex-start; }
 .mrow:has(.mrow-top) { padding: 12px; gap: 0; }
 .mrow .mnote { font-size: 12px; font-weight: 600; color: var(--link); line-height: 1.2; }
+.mrow .mnote.soon { color: var(--muted); font-weight: 500; }
 .mrow .minute { display: inline-block; padding: 2px 7px; border-radius: 6px; background: var(--accent); color: var(--on-accent);
   font-size: 12px; font-weight: 700; white-space: nowrap; }
 .team .lscore { margin-left: auto; padding-left: 6px; font-weight: 700; font-variant-numeric: tabular-nums; }
