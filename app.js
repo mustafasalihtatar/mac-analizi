@@ -308,17 +308,19 @@ function loadHunt() {
 function saveHunt() {
   try { localStorage.setItem(Hunt.STORE, Hunt.serialize(state.hunt)); } catch { /* kayıt alanı kapalı: bu oturumda bellekte */ }
 }
-function huntScan() {
+/* sport: "football" (varsayılan) | "basketball" (§46 NBA fiyat avı: MS, handikap, alt/üst; çizgi iddaa'dakiyle aynı). */
+function huntScan(sport) {
   if (!DATA) return { rows: [], near: [], any: false };
-  const ms = (DATA.football || []).flatMap((d) => d.matches);
+  const sp = sport === "basketball" ? "basketball" : "football";
+  const ms = (DATA[sp] || []).flatMap((d) => d.matches);
   return Hunt.scan(ms, (id, key) => Iddaa.get(state.iddaa, id, key), (id, key) => Iddaa.source(state.iddaa, id, key), new Date(),
-    DATA.value && DATA.value.hunt);
+    DATA.value && DATA.value.hunt, sp);
 }
 function huntSync() {
   if (!DATA) return;
   const now = new Date(), at = now.toISOString();
-  const n = Hunt.prune(state.hunt, now) + Hunt.settle(state.hunt, DATA.results || [], at)
-    + Hunt.record(state.hunt, huntScan().rows.filter((r) => r.src === "iddaa"), at);
+  let n = Hunt.prune(state.hunt, now) + Hunt.settle(state.hunt, DATA.results || [], at);
+  for (const sp of ["football", "basketball"]) n += Hunt.record(state.hunt, huntScan(sp).rows.filter((r) => r.src === "iddaa"), at);
   if (n) saveHunt();
 }
 /* price null → o seçeneğin iddaa oranı silinir. */
@@ -1772,8 +1774,6 @@ function explain(m) {
 
 /* ---------- görünüm: Değerli (§30) ----------
    Liste yayında kurulur (data.json value.picks: ham model − piyasa ≥ eşik); burada iddaa oranları eklenir. */
-const VALUE_NOTE = "Bu liste modelin piyasadan ayrıldığı seçenekleri gösterir; kazanç garantisi değildir. " +
-  "Model piyasayı geçmişte yenemediyse bu seçimler de yenmeyebilir.";
 const signedPct = (x) => (x == null ? "–" : `${x > 0 ? "+" : x < 0 ? "−" : ""}%${Math.abs(x * 100).toFixed(1).replace(".", ",")}`);
 const fmtShortWhen = (iso) => {
   const d = new Date(iso);
@@ -1810,23 +1810,26 @@ function huntCard(r) {
   h("div", { class: "tags", "aria-hidden": "true" }, tags.map((t) => badge(t.text, TAG_CLS[t.kind], "xs"))));
 }
 const huntEdgePct = () => Math.round(((DATA.value && DATA.value.hunt && DATA.value.hunt.edge) ?? Hunt.EDGE) * 100);
-function huntSections(hs, cur, render, empty) {
-  const e = huntEdgePct();
-  const out = [sec(`iddaa fiyat avı · ${hs.rows.length}`, hs.rows.length ? valueList(hs.rows, `${cur}:hunt`, render, huntCard)
+const HUNT_MARKET_TEXT = { football: "MS, çifte şans, alt/üst, KG, korner", basketball: "MS, handikap, alt/üst; çizgi iddaa'dakiyle aynıysa" };
+function huntSections(hs, cur, render, empty, sport) {
+  const e = huntEdgePct(), sp = sport === "basketball" ? "basketball" : "football";
+  const pre = cur === "all" ? (sp === "basketball" ? "NBA · " : "Futbol · ") : "";
+  const out = [sec(`${pre}iddaa fiyat avı · ${hs.rows.length}`, hs.rows.length ? valueList(hs.rows, `${cur}:${sp}:hunt`, render, huntCard)
     : hs.any ? empty(`Şu an iddaa oranı piyasanın adil oranından %${e} yüksek seçim yok.`, "Oranlar değişince burası dolar.")
       : empty("iddaa oranı bulunamadı.", iddaaAutoOn() ? "Bülten bu maçları henüz açmamış olabilir ya da çekme başarısız oldu."
         : "Otomatik iddaa çekme kapalı.", h("a", { class: "lnk", href: "#/ayarlar" }, "Ayarlar ›")),
   h("p", { class: "sec-note" }, `Model kullanılmaz. Olasılık yurtdışı şirketlerin oranından, marjı güç yöntemiyle ayıklanmış piyasa; iddaa oranı `,
-    `bu olasılığın adil oranından en az %${e} yüksekse listeye girer (MS, çifte şans, alt/üst, KG, korner; maç başına pazar başına en iyisi).`))];
+    `bu olasılığın adil oranından en az %${e} yüksekse listeye girer (${HUNT_MARKET_TEXT[sp]}; maç başına pazar başına en iyisi).`))];
   if (!hs.rows.length && hs.near.length) {
-    out.push(sec("En yakınlar", valueList(hs.near.slice(0, 6), `${cur}:near`, render, huntCard)));
+    out.push(sec(`${pre}En yakınlar`, valueList(hs.near.slice(0, 6), `${cur}:${sp}:near`, render, huntCard)));
   }
   return out;
 }
 /* §44 fiyat avı takibi (bu cihaz, iddaa oranıyla). */
-function huntTrackCard() {
-  const s = Hunt.summary(state.hunt), goal = (DATA.value && DATA.value.min_reliable) || 30;
-  const title = "Fiyat avı takibi · bu cihaz";
+function huntTrackCard(sport) {
+  const sp = sport === "basketball" ? "basketball" : "football";
+  const s = Hunt.summary(state.hunt, sp), goal = (DATA.value && DATA.value.min_reliable) || 30;
+  const title = `${sp === "basketball" ? "NBA" : "Futbol"} fiyat avı takibi · bu cihaz`;
   if (!s || !s.settled) {
     return sec(title, padCard(h("p", { class: "muted" }, s ? `${s.n} seçim kaydedildi, sonuç bekleniyor. `
       : "Henüz kayıt yok. ", "iddaa oranları otomatik çekildiğinde listeye giren seçimler ilk görüldükleri oranla bu cihaza kaydedilir; ",
@@ -1854,54 +1857,38 @@ function iddaaStamp() {
 function viewValue(root) {
   const v = DATA.value;
   const render = () => { const y = window.scrollY; viewValue(root); window.scrollTo(0, y); };
-  const thr = v ? Math.round(v.threshold * 100) : 4;
   huntSync();
-  const hs = huntScan();
-  // §44 model listesi sadece NBA (futbol MS / KG gölgede); futbolda yerine fiyat avı
-  const nb = v ? nbaValueRows(v) : [];
-  const sx = Decide.valueSections(nb), nbCount = sx.play.length + sx.rest.length;
-  if (!state.vsport) state.vsport = !hs.rows.length && nbCount ? "basketball" : "football";
+  // §44/§46 model listesi kalktı (futbol ve NBA gölgede ölçülüyor); iki sporda da modelsiz iddaa fiyat avı
+  const hs = huntScan(), hn = huntScan("basketball");
+  if (!state.vsport) state.vsport = !hs.rows.length && hn.rows.length ? "basketball" : "football";
   const cur = state.vsport;
-  const lede = cur === "basketball" ? `${iddaaStamp()} · model piyasadan ≥${thr} puan ayrılanlar`
-    : cur === "football" ? `${iddaaStamp()} · iddaa oranı piyasanın adil oranından ≥%${huntEdgePct()} yüksek` : iddaaStamp();
-  const seg = segmented("Spor", [["football", `Futbol · ${hs.rows.length}`], ["basketball", `NBA · ${nbCount}`], ["all", "Tümü"]], cur,
+  const lede = `${iddaaStamp()} · iddaa oranı piyasanın adil oranından ≥%${huntEdgePct()} yüksek`;
+  const seg = segmented("Spor", [["football", `Futbol · ${hs.rows.length}`], ["basketball", `NBA · ${hn.rows.length}`], ["all", "Tümü"]], cur,
     (x) => { state.vsport = x; render(); });
   const head = h("header", { class: "hd tight" }, h("h1", { class: "title" }, "Değerli"), h("p", { class: "lede" }, lede), seg);
   const empty = (title, text, link) => h("div", { class: "card pad vempty" }, h("p", { class: "sum-title" }, title),
     h("p", { class: "vnote" }, text, link ? [" ", link] : null));
-  const left = cur !== "basketball" ? huntSections(hs, cur, render, empty) : [];
-  if (cur !== "football") {
-    const pre = cur === "all" ? "NBA · " : "";
-    left.push(
-      sec(`${pre}iddaa'da oynanabilir · ${sx.play.length}`, sx.play.length ? valueList(sx.play, `${cur}:play`, render)
-        : sx.anyIddaa ? empty("Şu an iddaa oranıyla artı değerli seçenek yok.", "Oranlar değişince burası dolar.")
-          : empty("iddaa oranı bulunamadı.", iddaaAutoOn() ? "Bülten bu maçları henüz açmamış olabilir ya da çekme başarısız oldu."
-            : "Otomatik iddaa çekme kapalı.", h("a", { class: "lnk", href: "#/ayarlar" }, "Ayarlar ›"))),
-      sec(`${pre}Model ayrılıyor, iddaa karşılamıyor · ${sx.rest.length}`, sx.rest.length ? valueList(sx.rest, `${cur}:rest`, render)
-        : empty("Başka seçenek yok.", "Modelin piyasadan ayrıldığı diğer seçenekler burada görünür.")));
-  }
-  left.push(h("p", { class: "foot" }, cur === "basketball"
-    ? "NBA alt/üst bu listeye girmez: modelin alt/üst farkı geçmişte piyasadan kötü çıktı."
-    : "Futbolda model listesi kalktı: modelin MS, KG ve alt/üst farkı geçmiş testte piyasayı geçmedi (MS ve KG Performans'ta gölgede ölçülüyor). Seçenekler maç sayfasında ve kuponda duruyor."));
+  const left = [...(cur !== "basketball" ? huntSections(hs, cur, render, empty, "football") : []),
+    ...(cur !== "football" ? huntSections(hn, cur, render, empty, "basketball") : [])];
+  left.push(h("p", { class: "foot" }, "Model listesi kalktı: modelin piyasadan ayrıldığı seçimler geçmiş testte piyasayı geçmedi "
+    + "(futbolda 29 Kasım, NBA'de 3 Aralık; MS, KG ve NBA handikap Performans'ta gölgede ölçülüyor). Model olasılıkları maç sayfasında ve Tüm seçenekler'de duruyor."));
   left.push(h("a", { class: "lnk strong", href: "#/degerli/tum", style: "margin:0 6px" }, "Tüm seçenekler ›"));
-  const right = [cur !== "basketball" ? huntTrackCard() : null, v ? valueTrackCard(v) : null];
-  root.replaceChildren(head, twoCol(left, right), h("p", { class: "foot" }, cur === "football" ? HUNT_NOTE : VALUE_NOTE));
+  const right = [cur !== "basketball" ? huntTrackCard("football") : null, cur !== "football" ? huntTrackCard("basketball") : null,
+    v ? valueTrackCard(v) : null];
+  root.replaceChildren(head, twoCol(left, right), h("p", { class: "foot" }, HUNT_NOTE));
 }
 const HUNT_NOTE = "Fiyat avı, iddaa'nın yurtdışı piyasaya göre cömert fiyat verdiği seçimleri gösterir; kazanç garantisi değildir. " +
   "Piyasa olasılığı doğruysa uzun vadede artıdır; kısa vadede sonuçlar çoğunlukla şanstır.";
-/* NBA model listesi (data.json value.picks + bu cihazdaki iddaa oranları). §44: futbol satırları (eski yayın, iddaa girişi) alınmaz. */
-const nbaValueRows = (v) => Value.build(v.picks, state.iddaa, (id) => (byId.get(id) || {}).match, new Date()).rows
-  .filter((r) => r.sport === "basketball");
 /* Takip özeti: tek satır üç sayı + Güvenilir rozeti; döküm (eski tablo) açılır. */
 function valueTrackCard(v) {
   const s = Decide.trackSummary(v.tracking);
-  if (!s) return sec("Model listesi takibi", padCard(h("p", { class: "muted" }, "Henüz sonuçlanmış seçenek yok. Her yayında listeye girenler o anki olasılık ve oranlarla kaydedilir.")));
+  if (!s) return sec("Eski model listesi takibi", padCard(h("p", { class: "muted" }, "Henüz sonuçlanmış seçenek yok.")));
   const num = (big, lab, cls) => h("div", { class: "tnum" }, h("b", { class: cls || null }, big), h("small", {}, lab));
-  return h("section", { class: "card pad vtrack", "aria-label": "Model listesi takibi" },
-    h("div", { class: "vhead" }, h("p", { class: "eyebrow" }, "Model listesi takibi"), s.reliable ? badge("Güvenilir", "good") : badge("Henüz güvenilir değil", "muted")),
+  return h("section", { class: "card pad vtrack", "aria-label": "Eski model listesi takibi" },
+    h("div", { class: "vhead" }, h("p", { class: "eyebrow" }, "Eski model listesi takibi"), s.reliable ? badge("Güvenilir", "good") : badge("Henüz güvenilir değil", "muted")),
     h("div", { class: "tnums" }, num(fmtInt(s.settled), "sonuçlandı"), num(s.hit, "tuttu"),
       num(s.roi, "birim kazanç · yurtdışı oranla", s.roiGood == null ? null : s.roiGood ? "good-t" : "bad-t")),
-    s.active ? h("p", { class: "vnote" }, `Listeden çıkan pazarların (alt/üst, futbol MS ve KG) eski kayıtları dahil. ${s.active}.`) : null,
+    h("p", { class: "vnote" }, "Model listesi 3 Aralık'ta kapandı (son çıkanlar NBA MS ve handikap); bu sayılar listeye girmiş eski kayıtlar."),
     h("details", { class: "more tdet" }, h("summary", {}, "Türlere göre döküm ›"), valueTracking(v).lastChild));
 }
 const groupName = (g) => (g.retired ? `${g.group} · listeden çıktı` : g.group);
@@ -2901,10 +2888,10 @@ function viewPerformance(root) {
   const kids = [h("header", { class: "hd tight" }, h("h1", { class: "title" }, "Performans"), h("p", { class: "lede" }, "Site ne kadar işe yarıyor?"))];
   const vq = Decide.valueQuestion(v && v.tracking);
   const left = [vq ? qCard("Değerli seçenekler kazandırıyor mu?", vq.title, vq.big, vq.good ? "good-t" : "bad-t", h("p", { class: "vnote" }, vq.text),
-    vq.active ? h("p", { class: "vnote" }, `${vq.active}. Alt/üst ve futbol MS / KG artık listeye girmiyor; üstteki sayı onların eski kayıtları dahil.`) : null,
-    huntLine())
+    h("p", { class: "vnote" }, "Bu sayı kapanan model listesinin eski kayıtları (futbol 29 Kasım, NBA 3 Aralık'ta gölgeye alındı)."),
+    huntLine("football"), huntLine("basketball"))
     : qCard("Değerli seçenekler kazandırıyor mu?", "Henüz belli değil", null, null, h("p", { class: "vnote" }, "Henüz sonuçlanmış Değerli seçeneği yok."),
-      huntLine())];
+      huntLine("football"), huntLine("basketball"))];
   const mq = Decide.modelQuestion(bl, nb && nb.blend);
   if (mq) {
     left.push(qCard("Model piyasadan iyi mi?", mq.title, null, null,
@@ -2937,9 +2924,13 @@ function viewPerformance(root) {
     if (p) live.push(liveRow("Futbol tahminleri", p.n || 0, p.min_reliable || 30, "maç",
       p.n ? `Favori tuttu ${pct(p.favorite_hit)}.` : "Maçlar bittikçe son tahminler gerçek sonuçla karşılaştırılır."));
     if (v && v.tracking) live.push(liveRow("Değerli takibi", v.tracking.settled, v.min_reliable, "seçenek", `${v.min_reliable} sonuçlanmış seçenekten sonra güvenilir.`));
-    if (v && v.shadow) live.push(liveRow("Gölge ölçüm · futbol MS, KG", v.shadow.settled, v.shadow.min_n, "seçim",
-      v.shadow.ready ? "Karar zamanı: aşağıdaki tabloya bak." : `${v.shadow.min_n} sonuçlanmış seçimde listeye geri alma kararı.`));
-    return [live.length ? sec("Canlı ölçüm", card(live)) : null, shadowSection(v && v.shadow), ...(p && p.n ? liveFootball(p) : []), ...backtestFootball(),
+    for (const sp of ["football", "basketball"]) {
+      const x = v && v.shadow && v.shadow[sp];
+      if (x) live.push(liveRow(`Gölge ölçüm · ${SHADOW_NAME[sp]}`, x.settled, v.shadow.min_n, "seçim",
+        x.ready ? "Karar zamanı: aşağıdaki tabloya bak." : `${v.shadow.min_n} sonuçlanmış seçimde listeye geri alma kararı.`));
+    }
+    return [live.length ? sec("Canlı ölçüm", card(live)) : null, shadowSection(v && v.shadow, "football"), shadowSection(v && v.shadow, "basketball"),
+      ...(p && p.n ? liveFootball(p) : []), ...backtestFootball(),
       calibrationSection(render), ...(nb ? nbaPerf(nb) : []), ...minorPerf(), note()];
   };
   right.push(h("div", { class: "accs" }, acc("Teknik ayrıntı", "Brier tabloları, kalibrasyon, geçmiş test, sakatlık denemesi", tech, !!state.perfTech, (o) => { state.perfTech = o; })));
@@ -2947,26 +2938,31 @@ function viewPerformance(root) {
   root.replaceChildren(...kids.filter(Boolean));
 }
 /* §44 Performans kartında fiyat avı satırı (bu cihaz, iddaa oranıyla; sunucu toplamına katılmaz). */
-function huntLine() {
-  const s = Hunt.summary(state.hunt);
-  if (!s || !s.settled) return h("p", { class: "vnote" }, "iddaa fiyat avı (futbol, bu cihaz): henüz sonuçlanmış seçim yok.");
-  return h("p", { class: "vnote" }, `iddaa fiyat avı (futbol, bu cihaz, iddaa oranıyla; üstteki sayıya katılmaz): ${s.settled} seçim, `,
+function huntLine(sport) {
+  const sp = sport === "basketball" ? "basketball" : "football", name = sp === "basketball" ? "NBA" : "futbol";
+  const s = Hunt.summary(state.hunt, sp);
+  if (!s || !s.settled) return h("p", { class: "vnote" }, `iddaa fiyat avı (${name}, bu cihaz): henüz sonuçlanmış seçim yok.`);
+  return h("p", { class: "vnote" }, `iddaa fiyat avı (${name}, bu cihaz, iddaa oranıyla; üstteki sayıya katılmaz): ${s.settled} seçim, `,
     `tuttu ${rate(s.hit_rate)} (piyasa ${rate(s.market_expected)} bekliyordu), birim kazanç `,
     h("b", { class: s.roi > 0 ? "good-t" : "bad-t" }, signedPct(s.roi)), ".");
 }
-/* §44 gölge ölçüm: Değerli'den çıkan futbol MS / KG kuralı, listede gösterilmeden yayında kaydedilir. */
-function shadowSection(sh) {
+/* Gölge ölçüm (spor bazında): Değerli'den çıkan model kuralı (§44 futbol MS / KG, §46 NBA MS / handikap), listede
+   gösterilmeden yayında kaydedilir. data.json value.shadow = {min_n, football: {...} | null, basketball: {...} | null}. */
+const SHADOW_NAME = { football: "futbol MS, KG", basketball: "NBA MS, handikap" };
+function shadowSection(all, sport) {
+  const sh = all && all[sport];
   if (!sh) return null;
   const gap = (g) => (g ? `${g[0] >= 0 ? "+" : "−"}${fmtDec(Math.abs(g[0]) * 100, 1)} ± ${fmtDec(g[1] * 100, 1)}` : "–");
-  const rows = [["Tümü", sh], ["Avrupa kupaları", sh.europe], ["Ligler", sh.leagues], ...(sh.groups || []).map((g) => [g.group, g])];
-  return sec(`Gölge ölçüm · futbol MS, KG (${sh.settled} / ${sh.min_n})`, padCard(
+  const rows = [["Tümü", sh], ...(sh.europe ? [["Avrupa kupaları", sh.europe], ["Ligler", sh.leagues]] : []), ...(sh.groups || []).map((g) => [g.group, g])];
+  return sec(`Gölge ölçüm · ${SHADOW_NAME[sport]} (${sh.settled} / ${all.min_n})`, padCard(
     h("div", { class: "scroll-x" }, h("table", { class: "ttable" },
       h("thead", {}, h("tr", {}, ["", "Sonuç", "Tuttu", "Piyasa", "Kazanç", "İsabet − piyasa"].map((c) => h("th", {}, c)))),
       h("tbody", {}, rows.map(([name, x]) => h("tr", {}, h("td", {}, name), h("td", {}, x.settled), h("td", {}, rate(x.hit_rate)),
         h("td", {}, rate(x.market_expected)), h("td", {}, signedPct(x.roi)), h("td", {}, gap(x.gap))))))),
-    h("p", { class: "sec-note" }, "Model − piyasa ≥ 4 puan kuralı futbol MS ve KG'de artık listede gösterilmiyor (geçmiş testte piyasayı geçmedi); ",
-      "her yayında aynı kuralla kaydedilip ölçülüyor. Kazanç listeye girdiği andaki yurtdışı en iyi oranla. ",
-      `${sh.min_n} sonuçlanmış seçimde isabet − piyasa, standart hatasından büyük ve kazanç artıysa listeye geri almak düşünülür.`)));
+    h("p", { class: "sec-note" }, `Model − piyasa ≥ 4 puan kuralı ${SHADOW_NAME[sport]} için artık listede gösterilmiyor (geçmiş testte piyasayı geçmedi); `,
+      "her yayında aynı kuralla kaydedilip ölçülüyor. Kazanç listeye girdiği andaki yurtdışı en iyi oranla",
+      sport === "basketball" ? "; aynı maçın MS ve handikabı tek küme sayılır (standart hata maç bazında). " : ". ",
+      `${all.min_n} sonuçlanmış seçimde isabet − piyasa, standart hatasından büyük ve kazanç artıysa listeye geri almak düşünülür.`)));
 }
 /* Canlı futbol: pazar bazında Brier (sitede gösterilen / kendi model / kıyas), son maçlar. */
 function liveFootball(p) {

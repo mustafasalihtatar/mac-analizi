@@ -1,8 +1,10 @@
-/* Maç Analiz — §44 "iddaa fiyat avı" (futbol Değerli). DOM'a dokunmaz; app.js ve testler (tests/js/hunt_test.html) kullanır.
+/* Maç Analiz — §44 "iddaa fiyat avı" (futbol Değerli; §46 NBA da). DOM'a dokunmaz; app.js ve testler (tests/js/hunt_test.html) kullanır.
    Model kullanılmaz: seçimin olasılığı piyasanın güç yöntemiyle marjsız olasılığı (data.json seçeneklerinde `power_prob`).
    iddaa oranı × olasılık − 1 ≥ eşik (data.json `value.hunt.edge`, %2) olan seçimler listelenir. iddaa oranları sadece bu
    cihazda (Iddaa kaydı) olduğu için liste ve takip de tarayıcıda: takip `macanaliz.fiyatavi.v1`, ilk görüldüğü andaki iddaa oranı
-   ve olasılıkla bir kez yazılır, sonuç data.json `results`'tan gelir. data.json'a, GitHub'a hiçbir şey gitmez. */
+   ve olasılıkla bir kez yazılır, sonuç data.json `results`'tan gelir. data.json'a, GitHub'a hiçbir şey gitmez.
+   §46 (2026-12-03): spor bazında (`sport`: football | basketball). NBA pazarları MS, handikap, alt/üst; çizgi iddaa'dakiyle aynı
+   olmalı (seçenek anahtarı çizgiyi içerir). Kayıtta `sport` alanı (eski kayıtlarda yok = futbol); özet spor bazında. */
 "use strict";
 
 const Hunt = (() => {
@@ -11,20 +13,29 @@ const Hunt = (() => {
   const EDGE = 0.02;
   const MARKETS = ["h2h", "double_chance", "totals", "btts", "corners_totals"];
   const NAMES = { h2h: "MS", double_chance: "Çifte şans", totals: "Alt/Üst", btts: "KG", corners_totals: "Korner" };
+  const MARKETS_BY = { football: MARKETS, basketball: ["h2h", "spreads", "totals"] };
+  const NAMES_BY = { football: NAMES, basketball: { h2h: "NBA MS", spreads: "NBA handikap", totals: "NBA alt/üst" } };
+  const sportOf = (p) => (p && p.sport === "basketball" ? "basketball" : "football");
   const DROP_MS = 8 * 86400000; // sonuçlanmamış kayıt başlamadan bu kadar sonra silinir (results son 7 günü taşır)
   const EPS = 1e-9;
   const validP = (p) => typeof p === "number" && Number.isFinite(p) && p > 0 && p < 1;
   const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
-  const cfgOf = (cfg) => ({ edge: cfg && Number.isFinite(cfg.edge) ? cfg.edge : EDGE,
-    markets: cfg && Array.isArray(cfg.markets) && cfg.markets.length ? cfg.markets : MARKETS });
+  /* data.json `value.hunt`: {edge, markets: {football: [...], basketball: [...]}}; eski biçimde markets dizi = futbol. */
+  const cfgOf = (cfg, sport) => {
+    const mk = cfg && cfg.markets, def = MARKETS_BY[sport];
+    const list = Array.isArray(mk) ? (sport === "football" ? mk : def) : mk && Array.isArray(mk[sport]) ? mk[sport] : def;
+    return { edge: cfg && Number.isFinite(cfg.edge) ? cfg.edge : EDGE, markets: list && list.length ? list : def };
+  };
   const optsOf = (m) => [...(m.options || []), ...((m.corners && m.corners.options) || [])];
 
-  /* Başlamamış futbol maçlarında iddaa oranı girilmiş/çekilmiş her seçenek: {row, edge}. Maç başına her pazardan farkı en
-     büyük olan (Alt 2.5 ve Alt 3.5 aynı bilgiyi iki kez saymasın). iddaa(matchId, key) → oran | null; source → "iddaa" | "elle". */
-  function scan(matches, iddaa, source, now, cfg) {
-    const c = cfgOf(cfg), t = (now || new Date()).getTime(), out = [];
+  /* Başlamamış maçlarda (sport: football varsayılan | basketball) iddaa oranı girilmiş/çekilmiş her seçenek: {row, edge}. Maç
+     başına her pazardan farkı en büyük olan (Alt 2.5 ve Alt 3.5 aynı bilgiyi iki kez saymasın). iddaa(matchId, key) → oran | null;
+     source → "iddaa" | "elle". */
+  function scan(matches, iddaa, source, now, cfg, sport) {
+    const sp = sport === "basketball" ? "basketball" : "football";
+    const c = cfgOf(cfg, sp), names = NAMES_BY[sp], t = (now || new Date()).getTime(), out = [];
     for (const m of matches || []) {
-      if (!m || m.sport !== "football" || new Date(m.kickoff).getTime() <= t) continue;
+      if (!m || m.sport !== sp || new Date(m.kickoff).getTime() <= t) continue;
       const best = new Map();
       for (const o of optsOf(m)) {
         if (!c.markets.includes(o.market) || !validP(o.power_prob)) continue;
@@ -33,9 +44,10 @@ const Hunt = (() => {
         const edge = o.power_prob * odd - 1;
         const prev = best.get(o.market);
         if (prev && prev.edge >= edge) continue;
-        best.set(o.market, { edge, row: { key: o.key, match: m.id, comp: m.comp || null, competition: m.competition,
+        best.set(o.market, { edge, row: { key: o.key, match: m.id, sport: sp, competition: m.competition,
+          comp: m.comp || (sp === "basketball" ? "NBA" : null), // NBA sonucu data.json results'ta (§46)
           kickoff: m.kickoff, home: m.home, away: m.away, market: o.market, outcome: o.outcome, line: o.line ?? null,
-          pick: o.pick, group: NAMES[o.market] || o.market, prob: o.power_prob, fair: round(1 / o.power_prob, 2),
+          pick: o.pick, group: names[o.market] || o.market, prob: o.power_prob, fair: round(1 / o.power_prob, 2),
           iddaa: odd, edge: round(edge, 4), src: source ? source(m.id, o.key) : null, price: o.price ?? null } });
       }
       for (const b of best.values()) out.push(b);
@@ -94,12 +106,12 @@ const Hunt = (() => {
   }
 
   /* Listeye ilk giren seçimi yazar (sonradan değişen oran/olasılık kaydı değiştirmez). Sadece sonucu gelebilecek maçlar
-     (`comp`: 6 lig + ŞL/AL; korner de yalnız orada). Yeni yazılan sayı. */
+     (`comp`: 6 lig + ŞL/AL; korner de yalnız orada; NBA "NBA"). Yeni yazılan sayı. */
   function record(store, rows, atIso) {
     let n = 0;
     for (const r of rows || []) {
       if (!r.comp || store.picks[r.key]) continue;
-      store.picks[r.key] = { key: r.key, match: r.match, comp: r.comp, competition: r.competition || "", kickoff: r.kickoff,
+      store.picks[r.key] = { key: r.key, match: r.match, sport: sportOf(r), comp: r.comp, competition: r.competition || "", kickoff: r.kickoff,
         home: r.home || "", away: r.away || "", market: r.market, outcome: r.outcome, line: r.line ?? null, pick: r.pick,
         prob: r.prob, iddaa: r.iddaa, edge: r.edge, src: r.src || null, at: String(atIso) };
       n++;
@@ -151,15 +163,17 @@ const Hunt = (() => {
       roi: dec.length ? (won.reduce((a, p) => a + p.iddaa - 1, 0) - (dec.length - won.length)) / dec.length : null,
       gap: se == null ? null : [g, se] };
   }
-  function summary(store) {
-    const all = Object.values((store && store.picks) || {});
+  /* Spor bazında özet (sport: football varsayılan | basketball); o sporda kayıt yoksa null. */
+  function summary(store, sport) {
+    const sp = sport === "basketball" ? "basketball" : "football";
+    const all = Object.values((store && store.picks) || {}).filter((p) => sportOf(p) === sp);
     if (!all.length) return null;
-    const groups = MARKETS.filter((mk) => all.some((p) => p.market === mk))
-      .map((mk) => ({ group: NAMES[mk], market: mk, ...stats(all.filter((p) => p.market === mk)) }));
+    const groups = MARKETS_BY[sp].filter((mk) => all.some((p) => p.market === mk))
+      .map((mk) => ({ group: NAMES_BY[sp][mk], market: mk, ...stats(all.filter((p) => p.market === mk)) }));
     return { ...stats(all), groups, since: all.map((p) => p.at).sort()[0] };
   }
 
-  return { STORE, EDGE, MARKETS, NAMES, scan, emptyStore, parseStore, serialize, record, settle, prune, summary, stats,
+  return { STORE, EDGE, MARKETS, NAMES, MARKETS_BY, NAMES_BY, scan, emptyStore, parseStore, serialize, record, settle, prune, summary, stats,
     toBackup, fromBackup, merge };
 })();
 

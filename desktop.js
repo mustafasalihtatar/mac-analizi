@@ -29,8 +29,7 @@ const Desktop = (() => {
   let lastTab = "bugun";
   function valueCount() {
     if (!DATA || !DATA.value) return 0;
-    const s = Decide.valueSections(nbaValueRows(DATA.value));
-    return s.play.length + s.rest.length + huntScan().rows.length; // §40/§44: NBA model listesi + futbol fiyat avı
+    return huntScan().rows.length + huntScan("basketball").rows.length; // §44/§46: futbol + NBA iddaa fiyat avı
   }
   function navLinks(active) {
     const counts = { degerli: valueCount(), kupon: state.kupon.length };
