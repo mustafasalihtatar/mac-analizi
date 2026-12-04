@@ -212,7 +212,7 @@ const Coupons = (() => {
   /* ---------- kendi kuponunu oluştur ---------- */
   /* Oluşturucunun en az olasılık üst sınırı: uç çizgiler (≥ EXTREME) girmediği için %85. */
   const BUILDER_MAX_PROB = 0.85;
-  const BUILDER_MARKETS = ["h2h", "double_chance", "totals", "btts", "corners", "nba"];
+  const BUILDER_MARKETS = ["h2h", "double_chance", "totals", "btts", "team_goals", "goal_range", "handicap", "half", "corners", "nba"]; // §49, §50 half
   const builderDefaults = () => ({ minOdds: 2, maxOdds: 5, min: 2, max: 4, minProb: 0.3, markets: ["h2h", "double_chance"], onlyValue: false,
     allowForeign: false }); // allowForeign: iddaa oranı olmayan seçimler yurtdışı oranla girsin mi (varsayılan hayır)
   /* Kayıt metni → ayarlar. Hiç fırlatmaz; bozuk ya da geçersiz alan varsayılana döner, sınırlar kırpılır. */
@@ -235,7 +235,8 @@ const Coupons = (() => {
   }
   const serializeBuilder = (s) => JSON.stringify({ version: 1, ...s });
 
-  /* entries: {match, key, group (h2h|double_chance|totals|btts|corners|nba), prob, price, src, derived, kickoff, idx}.
+  /* entries: {match, key, group (h2h|double_chance|totals|btts|team_goals|goal_range|handicap|half|corners|nba), prob, price, src,
+     derived, kickoff, idx}.
      → {list: combos (değere göre), reason: boşsa neden}. */
   function custom(entries, s) {
     const fail = (reason) => ({ list: [], reason });

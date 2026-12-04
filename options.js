@@ -5,7 +5,9 @@
 
 const Options = (() => {
   /* Bizim pazar → filtre grubu. Bu tablo dışındaki pazarlar listeye girmez. */
-  const GROUPS = { h2h: "result", double_chance: "double", totals: "totals", btts: "btts", handicap3: "handicap", spreads: "handicap" };
+  const GROUPS = { h2h: "result", double_chance: "double", totals: "totals", btts: "btts", handicap3: "handicap", spreads: "handicap",
+    team_totals_home: "team", team_totals_away: "team", goal_range: "range", // §49 takım golü, toplam gol aralığı (side.options)
+    ht_h2h: "half", ht_totals: "half", htft: "half" }; // §50 ilk yarı (side.options)
 
   /* Maçlardan satırlar. ctx: {now, dayOf(m) → 0|1|2|null, extra(m) → [ek seçenek], price(m, o) → iddaa oranı|null,
      source(m, o) → "elle"|"iddaa"|null, status(m, o) → "ok"|"closed"|"absent"|"unknown", prob(m, o) → satırın olasılığı

@@ -14,7 +14,9 @@ const Decide = (() => {
   /* Futbolda değer (KARAR, en iyi seçenekler, günün özeti) §44 fiyat avıyla aynı yöntemle: piyasanın güç yöntemiyle marjsız
      olasılığı (`power_prob`), model/harman değil (2026-11-29). Pazarlar hunt.js MARKETS ile aynı; power_prob'u olmayan
      seçenek futbolda değere girmez. NBA ve diğerleri sitede gösterilen olasılıkla (değişmedi). */
-  const VALUE_MARKETS = ["h2h", "double_chance", "totals", "btts", "corners_totals"];
+  // §49 takım golü, gol aralığı, handikaplı MS (data.json side.options; sadece doğrudan oranla power_prob'u olanlar)
+  const VALUE_MARKETS = ["h2h", "double_chance", "totals", "btts", "corners_totals", "team_totals_home", "team_totals_away", "goal_range", "handicap3",
+    "ht_h2h", "ht_totals", "htft"]; // §50 ilk yarı (side.options)
   const validP = (p) => typeof p === "number" && Number.isFinite(p) && p > 0 && p < 1;
   const marketBasis = (m) => !!m && m.sport === "football";
   const valueProb = (m, o) => (!marketBasis(m) ? o.prob
@@ -49,7 +51,7 @@ const Decide = (() => {
   const hasExtra = (days) => (days || []).some((d) => (d.matches || []).some(isExtra));
   /* Lig başlığı: kupada tur varsa "Türkiye Kupası · Son 16", yoksa yarışma adı. */
   /* Türkçe yarışma adındaki yabancı kelimeler (büyük harfte "CHAMPİONSHİP" olmasın): [{t, en}] parçaları; ayraçlar korunur. */
-  const FOREIGN = /^(Championship|Premiership|Eredivisie|Cup|FA|Pro)$/;
+  const FOREIGN = /^(Championship|Premiership|Eredivisie|Cup|FA|Pro|Euroleague)$/;
   const nameParts = (text) => String(text || "").split(/(\s+)/).filter((x) => x !== "").map((t) => ({ t, en: FOREIGN.test(t) }));
   const compTitle = (m) => (m && m.extra && m.extra.kind === "cup" && m.extra.round ? `${m.extra.name} · ${m.extra.round}` : m.competition);
 
@@ -111,6 +113,7 @@ const Decide = (() => {
   }
   /* Listedeki karar noktası: verdict bandı; başlamış, bitmiş ve diğer lig maçında nokta yok (null). */
   function matchBand(m, ctx) {
+    if (isEuroleague(m)) return null; // §51 Euroleague KARAR'a girmez
     const b = verdict(m, ctx).band;
     return b === "started" || b === "minor" ? null : b;
   }
@@ -135,13 +138,15 @@ const Decide = (() => {
      (çağıran süzer; başlamış/bitmiş/diğer lig burada da atlanır). opts.perMatch: maç başına tek seçim, o maçın en olası
      seçeneği (Bugün'deki günün listesi, 2026-12-01). Dönen satır: {match, option, prob, price, required, ev, band}. */
   const LIKELY_MIN_PRICE = 1.4;
+  const LIKELY_SKIP = new Set(["team_totals_home", "team_totals_away", "goal_range", "handicap3", // §49 şimdilik "En olası"ya girmez
+    "ht_h2h", "ht_totals", "htft"]); // §50 ilk yarı da
   function mostLikely(matches, ctx, n, opts) {
     const perMatch = !!(opts && opts.perMatch);
     const best = new Map();
     for (const m of matches || []) {
       if (m.score != null || (ctx.started && ctx.started(m)) || (ctx.minor && ctx.minor(m))) continue;
       for (const r of rated(m, ctx)) {
-        if (!r.counts || r.price == null || r.price < LIKELY_MIN_PRICE - EPS) continue;
+        if (!r.counts || r.price == null || r.price < LIKELY_MIN_PRICE - EPS || LIKELY_SKIP.has(r.option.market)) continue;
         const k = perMatch ? m.id : `${m.id}|${r.option.market}`, cur = best.get(k);
         if (!cur || r.vprob > cur.prob + EPS || (Math.abs(r.vprob - cur.prob) <= EPS && r.ev > cur.ev)) {
           best.set(k, { match: m, option: r.option, prob: r.vprob, price: r.price, required: 1 / r.price, ev: r.ev, band: bandOf(r.ev) });
@@ -213,15 +218,22 @@ const Decide = (() => {
   /* Üst karttaki 3 kutu: [{label, big, small|null}]. Futbol: en olası skor (+2 alternatif), beklenen gol, eksikler.
      NBA: beklenen fark, toplam sayı, eksikler (resmi rapor). */
   /* §48 modelsiz yeni yarışma maçı (data.json `extra`): kendi model ve harman yok, her olasılık piyasadan. Mevcut yarışmalarda
-     (extra yok) false: oradaki görünüm değişmez. */
+     (extra yok) false: oradaki görünüm değişmez. §51 Euroleague (basketbol, comp_key basketball_euroleague) de modelsiz; NBA'de
+     extra yok, false. */
+  const EUROLEAGUE = "basketball_euroleague";
+  const isEuroleague = (m) => !!m && m.comp_key === EUROLEAGUE;
   function noModel(m) {
-    return !!m && m.sport !== "basketball" && !!m.extra
+    return !!m && !!m.extra && (m.sport !== "basketball" || isEuroleague(m))
       && !(m.options || []).some((o) => o.model_prob != null || o.blend_prob != null);
   }
   /* Harman sitede gösteriliyor mu: genel ayar (use_on_site), modelsiz yeni yarışma maçında hayır. */
   const blendShown = (m, useOnSite) => !!useOnSite && !noModel(m);
   function tiles(m) {
     const e = m.expected || {};
+    if (m.sport === "basketball" && noModel(m)) { // §51 Euroleague: piyasanın ana çizgileri, eksik verisi yok
+      return [{ label: "Beklenen fark", big: e.margin == null ? "–" : signed1(e.margin), small: "piyasa · ev sahibi" },
+        { label: "Toplam sayı", big: e.total == null ? "–" : fx(e.total, 1), small: "piyasa · uzatmalar dahil" }];
+    }
     if (m.sport === "basketball") {
       const j = m.nba_info && m.nba_info.injuries;
       const ok = !!j && j.status !== "no_report";
@@ -413,13 +425,14 @@ const Decide = (() => {
 
   /* §47 oranı henüz çekilmemiş maç (data.json no_odds "evening" = yarının maçı, akşam işi çeker; "tomorrow" = 3. gün); seçeneği
      yok, kupona/Değerli'ye girmez. Gün içi koşu fiyatladıysa (seçenek var) etiket yok. */
-  const NO_ODDS_TEXT = { evening: "oranlar akşam gelir", tomorrow: "oranlar yarın gelir" };
+  const NO_ODDS_TEXT = { evening: "oranlar akşam gelir", tomorrow: "oranlar yarın gelir",
+    intraday: "oranlar maç günü 18:00'de gelir" }; // §51 Euroleague: tek oran çekimi maç günü TR 18:07
   function noOddsText(m) {
     return m && NO_ODDS_TEXT[m.no_odds] && !(m.options && m.options.length) ? NO_ODDS_TEXT[m.no_odds] : null;
   }
 
   return { noOddsText, PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, SCOPES, SCOPE_TEXT,
-    isExtra, parseScope, scopeMatches, hasExtra, compTitle, nameParts, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
+    isExtra, isEuroleague, parseScope, scopeMatches, hasExtra, compTitle, nameParts, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, noModel, blendShown, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();

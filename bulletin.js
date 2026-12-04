@@ -20,6 +20,15 @@ const Bulletin = (() => {
       "2_89": { market: "btts", out: { Var: "yes", Yok: "no" } },
       "2_100": { market: "handicap3", line: true, lines: ["-3", "-2", "-1", "1", "2", "3"], out: { 1: "home", 0: "draw", 2: "away" } },
       "2_48": { market: "corners_totals", line: true, out: { Alt: "under", "Üst": "over" } }, // §41 toplam korner (sadece piyasa çizgileri)
+      // §49 takım golü ve toplam gol aralığı (data.json side.options; çizgi bizimkiyle birebir aynı değilse eşlenmez)
+      "2_603": { market: "team_totals_home", line: true, out: { Alt: "under", "Üst": "over" } },
+      "2_604": { market: "team_totals_away", line: true, out: { Alt: "under", "Üst": "over" } },
+      "2_4": { market: "goal_range", out: { "0-1 gol": "0-1", "2-3 gol": "2-3", "4-5 gol": "4-5", "6+ gol": "6+" } },
+      // §50 ilk yarı: 1. Yarı Sonucu, 1. Yarı Alt/Üst (0.5, 1.5), 1. Yarı / Maç Sonucu ("1/0" = İY ev önde, MS berabere)
+      "2_88": { market: "ht_h2h", out: { 1: "home", 0: "draw", 2: "away" } },
+      "2_60": { market: "ht_totals", line: true, out: { Alt: "under", "Üst": "over" } },
+      "2_90": { market: "htft", out: Object.fromEntries([["1", "home"], ["0", "draw"], ["2", "away"]].flatMap(([a, x]) =>
+        [["1", "home"], ["0", "draw"], ["2", "away"]].map(([b, y]) => [`${a}/${b}`, `${x}/${y}`]))) },
     },
     basketball: {
       "1_2": { market: "h2h", out: { 1: "home", 2: "away" } },
@@ -75,7 +84,8 @@ const Bulletin = (() => {
   }
   // tek başına takımı ayırt etmeyen kelimeler (Real Madrid / Real Sociedad)
   const GENERIC = new Set(["real", "united", "city", "club", "sporting", "athletic", "atletico", "inter", "olympique",
-    "racing", "union", "borussia", "deportivo", "town", "sport", "spor", "the", "and", "saint", "san", "los", "angeles"]);
+    "racing", "union", "borussia", "deportivo", "town", "sport", "spor", "the", "and", "saint", "san", "los", "angeles",
+    "tel", "aviv", "basket", "basketball"]);  // §51 Euroleague: Hapoel / Maccabi Tel Aviv, X Basketball
   /* iddaa adı bizim adla uyuyor mu: normalleştirilmiş adlar aynı ya da ≥ 4 harfli, genel olmayan ortak bir kelime var
      (ya da ≥ 5 harfli kelime ötekinin başı: Hamburg / Hamburger, Erzurum / Erzurumspor). */
   function nameFits(a, b) {
@@ -149,8 +159,11 @@ const Bulletin = (() => {
     return { pairs, learned, log: { teams, matches } };
   }
 
-  /* Maçın iddaa oranı kaydedilebilecek seçenek anahtarları: data.json seçenekleri + §41 korner seçenekleri (corners.options). */
-  const optionKeys = (match) => new Set([...(match.options || []), ...((match.corners && match.corners.options) || [])].map((o) => o.key));
+  /* Maçın iddaa oranı kaydedilebilecek seçenek anahtarları: data.json seçenekleri + §41 korner seçenekleri (corners.options)
+     + §49 takım golü / gol aralığı / handikap, §50 ilk yarı (side.options). */
+  const sideOptions = (match) => (match && match.side && match.side.options) || [];
+  const optionKeys = (match) => new Set([...(match.options || []), ...((match.corners && match.corners.options) || []),
+    ...sideOptions(match)].map((o) => o.key));
   const keyOf = (id, market, outcome, line) => `${id}|${market}|${outcome}|${line == null ? "" : line}`;
   /* Bizde karşılığı olan seçenek mi: data.json seçeneği, ya da `lines` tablosunda çizgisi olan ek seçenek. */
   function linesHas(match, market, outcome, line) {
@@ -214,7 +227,8 @@ const Bulletin = (() => {
   /* data.json'da olmayan (iddaa'nın getirdiği) seçenekler: futbol 3 yollu handikap, NBA'de Odds API dışı çizgi.
      Alanlar options[] ile aynı + extra: true; NBA ek çizgisi model olasılığıdır, piyasa yok → unverified: true. */
   function extraOptions(match, keys) {
-    const known = new Set((match.options || []).map((o) => o.key));
+    // §49 doğrudan oranlı handikap (side.options) varsa o çizgi buradan kurulmaz (aynı anahtar iki kez görünmesin)
+    const known = new Set([...(match.options || []), ...sideOptions(match)].map((o) => o.key));
     const L = match.lines;
     const out = [];
     for (const key of keys || []) {
@@ -253,7 +267,7 @@ const Bulletin = (() => {
     return !Number.isFinite(t) || nowMs - t >= EVERY_MS;
   }
 
-  return { MARKETS, url, parse, match, normName, nameFits, oddsFor, collect, extraOptions, due, parseKey, optionKeys };
+  return { MARKETS, url, parse, match, normName, nameFits, oddsFor, collect, extraOptions, due, parseKey, optionKeys, sideOptions };
 })();
 
 if (typeof module !== "undefined") module.exports = Bulletin;

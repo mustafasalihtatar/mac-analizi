@@ -108,7 +108,7 @@ function pbar(vals, kind) {
 }
 /* Sitede gösterilen MS olasılığı harman mı (futbol §26-5, NBA §28 ayrı karar). */
 const nbaBlend = () => (DATA.performance_nba && DATA.performance_nba.blend) || null;
-const blendOn = (m) => (m.sport === "basketball" ? !!(nbaBlend() && nbaBlend().use_on_site)
+const blendOn = (m) => (m.sport === "basketball" ? !Decide.noModel(m) && !!(nbaBlend() && nbaBlend().use_on_site) // §51 Euroleague: harman yok
   : Decide.blendShown(m, DATA.blend && DATA.blend.use_on_site)); // §48 modelsiz yeni yarışmada harman yok
 
 const STALE_MS = 12 * 3600 * 1000;
@@ -589,8 +589,12 @@ async function fetchLive(sport, cands, st) {
     const v = Live.view(t, x.iddaaId, sport);
     const ref = byId.get(id);
     if (v) seen.push({ id, score: v.score, kickoff: ref ? Date.parse(ref.match.kickoff) : null });
-    if (v && v.state === "ended" && v.settleScore) items.push({ id, score: v.settleScore, certain: v.certain, corners: v.settleCorners });
-    else if (v && (v.state === "live" || v.state === "ht")) back.push(id); // muhtemel bitti sayılmıştı ama yeniden canlı
+    const ht = v && v.half ? { ht: v.half } : {}; // §50 devre arasında görülen skor: İY seçimi o an kesinleşir
+    if (v && v.state === "ended" && v.settleScore) items.push({ id, score: v.settleScore, certain: v.certain, corners: v.settleCorners, ...ht });
+    else {
+      if (v && (v.state === "live" || v.state === "ht")) back.push(id); // muhtemel bitti sayılmıştı ama yeniden canlı
+      if (ht.ht) items.push({ id, score: null, certain: true, ...ht });
+    }
   }
   const w = back.length ? History.withdrawProvisional(state.history, back, at) : 0;
   const a = items.length ? History.applyProvisional(state.history, items, at) : 0;
@@ -1182,7 +1186,7 @@ function bestCard(m, render) {
     h("div", { class: "bhead" }, h("p", { class: "eyebrow" }, "En iyi 3 seçenek"), sel),
     h("div", { class: "brow bcols", "aria-hidden": "true" }, h("span", {}, "Seçenek"), h("span", {}, "Olasılık"), h("span", {}, "iddaa"), h("span", {}, "Değer"), h("span")),
     rows.length ? rows.map(row) : h("p", { class: "empty-sm", style: "padding:12px 16px" }, "Bu maç için seçenek yok."),
-    h("a", { class: "lnk ball", href: matchHref(m.id, true) }, `Tüm seçenekler (${m.sport === "basketball" ? "Sonuç · Sayı" : `Sonuç · Gol${m.corners ? " · Korner" : ""}`} · Takımlar) ›`));
+    h("a", { class: "lnk ball", href: matchHref(m.id, true) }, `Tüm seçenekler (${m.sport === "basketball" ? "Sonuç · Sayı" : `Sonuç · Gol${m.corners ? " · Korner" : ""}${halfOpts(m).length ? " · İlk yarı" : ""}`} · Takımlar) ›`));
 }
 /* "En olası" (2026-12-01, decide.js mostLikely): iddaa oranı ≥ 1,40, olasılığı en yüksek seçenekler, maç başına aynı pazardan
    bir seçim. Olasılık = değerin olasılığı (futbolda marjsız piyasa); korner dahil bütün pazarlar. Değer eksiyse kırmızı. */
@@ -1251,7 +1255,7 @@ function summaryAccs(m, wide) {
   const bare = Decide.noModel(m); // §48 modelsiz yeni yarışma: sadece piyasa
   const cmpSub = minor ? `Model ${r3(shown)}` : bare ? `${mk ? `${r3(mk)} · ` : ""}kendi model yok`
     : [md ? `Model ${r3(md)}` : "Model yok", mk ? `piyasa ${r3(mk)}` : null].filter(Boolean).join(" · ");
-  out.push(acc(nba ? "Model ve piyasa" : minor ? "Model" : bare ? "Piyasa olasılığı" : "Model, piyasa, harman", cmpSub, () => compareBody(m), wide));
+  out.push(acc(bare ? "Piyasa olasılığı" : nba ? "Model ve piyasa" : minor ? "Model" : "Model, piyasa, harman", cmpSub, () => compareBody(m), wide));
   if (!nba && !minor) {
     const t = m.odds_trend, pts = t && t.points;
     out.push(acc("Oran hareketi", pts && pts.length > 1 ? `${fmtDayMonth(pts[0][0])}'dan beri` : "Oran henüz değişmedi",
@@ -1263,6 +1267,7 @@ function summaryAccs(m, wide) {
   }
   const teams = teamsTab(m);
   const pick = (names) => teams.filter((el) => names.includes(secTitle(el)) || (el.classList && el.classList.contains("foot") && names.includes("xG")));
+  if (nba && bare) return out; // §51 Euroleague: form/rating/sakatlık verisi yok
   if (nba) {
     const i = m.nba_info;
     const inj = i && i.injuries;
@@ -1309,8 +1314,11 @@ function viewMatchSummary(root, id, from, opts) {
   const main = [qHead(m)];
   if (m.report) main.push(karneCard(m));
   // başlamış maçta iddaa'nın canlı oranı sitede yok: KARAR "Maç başladı" der, en iyi 3 / ＋ gösterilmez (2026-11-27)
-  const decides = !isDone(m) && (m.sport === "basketball" || isMinor(m) || !!m.expected);
+  // §51 Euroleague: KARAR ve En iyi 3 yok (modelsiz, piyasa); "En olası" piyasa olasılığıyla kalır
+  const el = Decide.isEuroleague(m);
+  const decides = !el && !isDone(m) && (m.sport === "basketball" || isMinor(m) || !!m.expected);
   if (decides) main.push(verdictCard(m), started(m) ? null : bestCard(m, render), started(m) || isMinor(m) ? null : likelyCard(m));
+  if (el && !isDone(m) && !started(m)) main.push(likelyCard(m));
   if (!decides || started(m)) main.push(h("a", { class: "lnk ball", href: matchHref(m.id, true) }, "Tüm ayrıntılar ›"));
   const accs = summaryAccs(m, wide);
   const body = wide ? [h("div", { class: "dgrid qgrid" }, h("div", { class: "dcol" }, main), h("div", { class: "dcol" }, accs))]
@@ -1332,7 +1340,8 @@ function viewMatchAll(root, id, from, opts) {
   const th = Decide.thinHead(m, lv, fmtWhen(m.kickoff), pr);
   const aft = !done && !lv && !pr && started(m) ? liveAfter(m) || "başladı" : null;
   const tabs0 = past || done ? MTABS.football.filter(([k]) => k !== "goals") : MTABS[nba ? "basketball" : "football"];
-  const tabs = !nba && !past && !done && m.corners ? [...tabs0.slice(0, 2), ["corners", "Korner"], ...tabs0.slice(2)] : tabs0; // §41
+  const tabs1 = !nba && !past && !done && m.corners ? [...tabs0.slice(0, 2), ["corners", "Korner"], ...tabs0.slice(2)] : tabs0; // §41
+  const tabs = !nba && !past && !done && halfOpts(m).length ? [...tabs1.slice(0, -1), ["half", "İlk yarı"], ...tabs1.slice(-1)] : tabs1; // §50
   const tab = tabs.some(([k]) => k === state.mtab.tab) ? state.mtab.tab : "result";
   // İnce başlık: takımlar, saat, varsa skor (bitti / canlı iddaa skoru) — büyük "Beklenen gol" bloğu maç özetinde
   const head = h("header", { class: "mhead thin" },
@@ -1352,7 +1361,7 @@ function viewMatchAll(root, id, from, opts) {
   }
   if (wide) { root.replaceChildren(top, head, ...detailGrid(m, tabs.map(([k]) => k), render), note(isMinor(m))); return; }
   const body = tab === "goals" ? goalsTab(m, render) : tab === "points" ? pointsTab(m, render) : tab === "corners" ? cornersTab(m, render)
-    : tab === "teams" ? teamsTab(m) : resultTab(m, render);
+    : tab === "half" ? halfTab(m, render) : tab === "teams" ? teamsTab(m) : resultTab(m, render);
   root.replaceChildren(top, head, ...body.filter(Boolean), note(isMinor(m)));
 }
 
@@ -1361,7 +1370,7 @@ function viewMatchAll(root, id, from, opts) {
    tam genişlik. 1280 px altında iki yığın alt alta (önce sol). */
 function detailGrid(m, tabKeys, render) {
   const build = { result: () => resultTab(m, render), goals: () => goalsTab(m, render), points: () => pointsTab(m, render),
-    corners: () => cornersTab(m, render), teams: () => teamsTab(m) };
+    corners: () => cornersTab(m, render), half: () => halfTab(m, render), teams: () => teamsTab(m) };
   const top = [], left = [], lines = [], right = [], bottom = [];
   for (const k of tabKeys) {
     for (const el of build[k]().filter(Boolean)) {
@@ -1579,7 +1588,13 @@ function optsOf(m) {
 /* §41 korner seçenekleri (sadece piyasa, data.json corners.options): optsOf'a girmez → KARAR, En iyi 3, günün özeti ve
    Değerli kornersiz kalır. Kupon, Kuponum ve iddaa kaydı anahtarla optionByKey üzerinden bulur. */
 const cornerOpts = (m) => (m && m.corners && m.corners.options) || [];
-const optionByKey = (m, key) => optsOf(m).find((x) => x.key === key) || cornerOpts(m).find((x) => x.key === key);
+/* §49 takım golü, toplam gol aralığı, handikaplı MS (sadece doğrudan oran, data.json side.options): optsOf'a girmez → KARAR,
+   En iyi 3, En olası, günün özeti ve önerilen kuponlar bunları görmez; maç detayı, Tüm seçenekler, fiyat avı ve oluşturucu görür. */
+const sideOpts = (m) => Bulletin.sideOptions(m);
+const HALF_MARKETS = ["ht_h2h", "ht_totals", "htft"]; // §50 ilk yarı (side.options)
+const halfOpts = (m) => sideOpts(m).filter((o) => HALF_MARKETS.includes(o.market));
+const optionByKey = (m, key) => optsOf(m).find((x) => x.key === key) || cornerOpts(m).find((x) => x.key === key)
+  || sideOpts(m).find((x) => x.key === key);
 /* Gösterilecek ana toplam korner çizgisi: iddaa kaydında korner çizgisi varsa o, yoksa Üst olasılığı %50'ye en yakın. */
 function mainCornerLine(m) {
   const opts = cornerOpts(m).filter((o) => o.outcome === "over");
@@ -1615,6 +1630,19 @@ function cornersTab(m, render) {
     cornerTile(m.home, pct(c.more.home), "ev"), cornerTile("Eşit", pct(c.more.draw), "beraberlik"), cornerTile(m.away, pct(c.more.away), "deplasman")))));
   out.push(h("p", { class: "foot" }, "Korner olasılıkları yurtdışı şirketlerin oranlarından (marjsız piyasa); kendi model yok. ",
     "Değerli'ye girmez; kupona sadece iddaa oranıyla. Sonuç ertesi sabah, canlıda iddaa skoruyla geçici."));
+  return out;
+}
+/* §50 Tüm seçenekler > İlk yarı: İY 1X2, İY alt/üst, İY/MS (data.json side.options, sadece doğrudan oran). */
+function halfTab(m, render) {
+  const hs = halfOpts(m);
+  if (!hs.length) return [h("p", { class: "empty" }, "Bu maç için ilk yarı oranı yok.")];
+  const of = (mk) => hs.filter((o) => o.market === mk);
+  const out = [];
+  if (of("ht_h2h").length) out.push(sec("İlk yarı sonucu", optionsCard(m, of("ht_h2h"), render).el));
+  out.push(lineGroup(m, "İlk yarı alt / üst", of("ht_totals"), render, (o) => o.line, (l) => `${fmtLine(l)} gol`, 0.5));
+  if (of("htft").length) out.push(sec("İlk yarı / maç sonucu", optionsCard(m, of("htft"), render).el));
+  out.push(h("p", { class: "foot" }, "İlk yarı olasılıkları yurtdışı şirketlerin oranlarından (marjsız, en az 3 şirket); kendi model yok. ",
+    "Önerilen kuponlara ve En olası'ya girmez. Sonuç devre skoruyla; devre skoru gelmezse seçim bekler."));
   return out;
 }
 /* Maç özeti > Korner açılır bölümü. */
@@ -1673,8 +1701,13 @@ function resultTab(m, render) {
         minor ? "Bu ligde model doğrulanmamış; renk verilmez." : `+%${bandPct()} üstü değerli, −%${bandPct()} altı düşük, arası adil.`,
         " Oran bu cihazda kalır, Kuponum'a da geçer. Otomatik çekilen oranın altında “iddaa”, senin yazdığında “elle” yazar.")));
   }
-  const hc = optsOf(m).filter((o) => o.market === "handicap3"); // §34 sadece iddaa'da çizgisi varsa
-  if (hc.length) out.push(lineGroup(m, "Handikaplı MS", hc, render, (o) => o.line, hcapLabel, -1));
+  // §49 doğrudan oranlı çizgiler (side) + §34 iddaa'da çizgisi olup doğrudan oranı olmayanlar (olasılık "–")
+  const hc = sideOpts(m).concat(optsOf(m)).filter((o) => o.market === "handicap3");
+  if (hc.length) {
+    out.push(lineGroup(m, "Handikaplı MS", hc, render, (o) => o.line, hcapLabel, -1));
+    out.push(h("p", { class: "sec-note" }, "Handikaplı MS: piyasa olasılığı yurtdışı şirketlerin 3 yollu handikap oranından (en az 3 şirket). ",
+      "Oranı olmayan çizgide olasılık “–”."));
+  }
   return out;
 }
 /* §31 MS piyasa olasılığının zaman içindeki değişimi: düz çizgiler piyasa (1/X/2 renkleri), kesikli yatay çizgiler model.
@@ -1751,6 +1784,15 @@ function goalsTab(m, render) {
     out.push(sec("En olası skorlar", padCard(h("div", { class: "scores" }, ts.map((t) => h("div", { class: "sc" }, h("b", {}, t.score), h("span", {}, pct(t.p)))))),
       h("p", { class: "sec-note" }, minor ? "Kendi modelden." : Decide.noModel(m) ? "Piyasa olasılıklarından." : "Sitede gösterilen olasılıklarla.")));
   }
+  // §49 sadece piyasa: toplam gol aralığı ve takım golü
+  const side = sideOpts(m);
+  const rng = side.filter((o) => o.market === "goal_range");
+  if (rng.length) out.push(sec("Toplam gol", optionsCard(m, rng, render).el,
+    h("p", { class: "sec-note" }, "Piyasa: alt/üst 1.5, 3.5 ve 5.5 çizgilerinin marjsız olasılıklarından. Çizgisi eksik aralık gösterilmez.")));
+  const th = side.filter((o) => o.market === "team_totals_home"), ta = side.filter((o) => o.market === "team_totals_away");
+  out.push(lineGroup(m, `${m.home} gol`, th, render, (o) => o.line, (l) => `${fmtLine(l)} gol`, 1.5));
+  out.push(lineGroup(m, `${m.away} gol`, ta, render, (o) => o.line, (l) => `${fmtLine(l)} gol`, 1.5));
+  if (th.length || ta.length) out.push(h("p", { class: "sec-note" }, "Takım golü: yurtdışı şirketlerin takım alt/üst oranından (marjsız, en az 3 şirket)."));
   if (!minor && !Decide.noModel(m) && tot.length) out.push(h("p", { class: "foot" }, "Model gol sayısını genelde piyasadan az bekliyor; alt/üst farklarına bu gözle bak."));
   if (out.filter(Boolean).length === 0) out.push(h("p", { class: "empty" }, "Bu maç için gol pazarı yok."));
   return out;
@@ -1883,6 +1925,8 @@ function nbaTeams(m) {
 function explain(m) {
   const minor = isMinor(m), nba = m.sport === "basketball";
   const ps = minor ? [minorNote().textContent]
+    : Decide.noModel(m) && nba ? ["Piyasa: oranlardan bahis şirketi payı ayıklanmış olasılık (en az 3 şirket, çizgi başına). Euroleague'de kendi model yok; beklenen fark ve toplam sayı piyasanın ana çizgileri. Maç sonucu uzatmalar dahildir.",
+      "Fiyat avı piyasanın marjsız olasılığını kullanır; iddaa'daki çizgi bizimkiyle aynı olmalı. KARAR ve En iyi 3 yok; Euroleague önerilen kuponlara girmez, kendi kuponunda seçilebilir."]
     : Decide.noModel(m) ? ["Piyasa: oranlardan bahis şirketi payı ayıklanmış olasılık. Bu yarışmada kendi model yok; sayıların hepsi (en olası skor ve beklenen gol dahil) piyasadan.",
       "KARAR, günün özeti ve fiyat avı futbolda zaten piyasanın marjsız olasılığını kullanır. Bu yarışma önerilen kuponlara girmez; kendi kuponunda seçilebilir."]
     : nba ? ["Piyasa: oranlardan bahis şirketi payı ayıklanmış olasılık. Model: oranlara bakmadan son 3 sezonun NBA maçlarından kurduğumuz model (hücum/savunma rating'i, pace, ev avantajı, dinlenme ve resmi sakatlık raporundaki eksikler).",
@@ -1931,16 +1975,22 @@ function huntCard(r) {
   h("div", { class: "tags", "aria-hidden": "true" }, tags.map((t) => badge(t.text, TAG_CLS[t.kind], "xs"))));
 }
 const huntEdgePct = () => Math.round(((DATA.value && DATA.value.hunt && DATA.value.hunt.edge) ?? Hunt.EDGE) * 100);
-const HUNT_MARKET_TEXT = { football: "MS, çifte şans, alt/üst, KG, korner", basketball: "MS, handikap, alt/üst; çizgi iddaa'dakiyle aynıysa" };
+const HUNT_MARKET_TEXT = { football: "MS, çifte şans, alt/üst, KG, korner, takım golü, toplam gol, handikaplı MS, ilk yarı", basketball: "NBA ve Euroleague MS, handikap, alt/üst; çizgi iddaa'dakiyle aynıysa" };
 function huntSections(hs, cur, render, empty, sport) {
   const e = huntEdgePct(), sp = sport === "basketball" ? "basketball" : "football";
-  const pre = cur === "all" ? (sp === "basketball" ? "NBA · " : "Futbol · ") : "";
-  const out = [sec(`${pre}iddaa fiyat avı · ${hs.rows.length}`, hs.rows.length ? valueList(hs.rows, `${cur}:${sp}:hunt`, render, huntCard)
+  const pre = cur === "all" ? (sp === "basketball" ? "Basketbol · " : "Futbol · ") : "";
+  // §51 Euroleague ayrı satır grubu: Euroleague satırı varsa basketbol listesi NBA ve Euroleague diye ikiye ayrılır
+  const isEl = (r) => r.comp === "EL", elRows = sp === "basketball" ? hs.rows.filter(isEl) : [];
+  const split = elRows.length > 0, mainRows = split ? hs.rows.filter((r) => !isEl(r)) : hs.rows;
+  const mainTitle = split ? `NBA · iddaa fiyat avı · ${mainRows.length}` : `${pre}iddaa fiyat avı · ${hs.rows.length}`;
+  const out = [sec(mainTitle, mainRows.length ? valueList(mainRows, `${cur}:${sp}:hunt`, render, huntCard)
+    : split ? empty("NBA'de şu an listeye giren seçim yok.", "Euroleague seçimleri aşağıda.")
     : hs.any ? empty(`Şu an iddaa oranı piyasanın adil oranından %${e} yüksek seçim yok.`, "Oranlar değişince burası dolar.")
       : empty("iddaa oranı bulunamadı.", iddaaAutoOn() ? "Bülten bu maçları henüz açmamış olabilir ya da çekme başarısız oldu."
         : "Otomatik iddaa çekme kapalı.", h("a", { class: "lnk", href: "#/ayarlar" }, "Ayarlar ›")),
   h("p", { class: "sec-note" }, `Model kullanılmaz. Olasılık yurtdışı şirketlerin oranından, marjı güç yöntemiyle ayıklanmış piyasa; iddaa oranı `,
     `bu olasılığın adil oranından en az %${e} yüksekse listeye girer (${HUNT_MARKET_TEXT[sp]}; maç başına pazar başına en iyisi).`))];
+  if (split) out.push(sec(`Euroleague · iddaa fiyat avı · ${elRows.length}`, valueList(elRows, `${cur}:${sp}:hunt-el`, render, huntCard)));
   if (!hs.rows.length && hs.near.length) {
     out.push(sec(`${pre}En yakınlar`, valueList(hs.near.slice(0, 6), `${cur}:${sp}:near`, render, huntCard)));
   }
@@ -1950,7 +2000,7 @@ function huntSections(hs, cur, render, empty, sport) {
 function huntTrackCard(sport) {
   const sp = sport === "basketball" ? "basketball" : "football";
   const s = Hunt.summary(state.hunt, sp), goal = (DATA.value && DATA.value.min_reliable) || 30;
-  const title = `${sp === "basketball" ? "NBA" : "Futbol"} fiyat avı takibi · bu cihaz`;
+  const title = `${sp === "basketball" ? "Basketbol" : "Futbol"} fiyat avı takibi · bu cihaz`;
   if (!s || !s.settled) {
     return sec(title, padCard(h("p", { class: "muted" }, s ? `${s.n} seçim kaydedildi, sonuç bekleniyor. `
       : "Henüz kayıt yok. ", "iddaa oranları otomatik çekildiğinde listeye giren seçimler ilk görüldükleri oranla bu cihaza kaydedilir; ",
@@ -1972,7 +2022,7 @@ function huntTrackCard(sport) {
       h("p", { style: "margin-top:8px" }, "Bu cihazda, iddaa'dan otomatik çekilen oranla listeye ilk girdiği anda kaydedilir; birim kazanç ",
         "o iddaa oranıyla, seçim başına 1 birim. Sunucuya gitmez; Ayarlar > Yedekle ile başka cihaza taşınır.")));
 }
-/* §48 mevcut ligler / yeni yarışmalar ayrı satır + toplam (yeni yarışma kaydı yoksa tablo yok). */
+/* §48 mevcut ligler / yeni yarışmalar ayrı satır + toplam (yeni yarışma kaydı yoksa tablo yok); §51 basketbolda NBA / Euroleague. */
 function huntScopeTable(s) {
   if (!s.scopes || !s.scopes.length) return null;
   const row = (name, x, cls) => h("tr", cls ? { class: cls } : {}, h("td", {}, name), h("td", {}, x.settled),
@@ -1994,7 +2044,7 @@ function viewValue(root) {
   if (!state.vsport) state.vsport = !hs.rows.length && hn.rows.length ? "basketball" : "football";
   const cur = state.vsport;
   const lede = `${iddaaStamp()} · iddaa oranı piyasanın adil oranından ≥%${huntEdgePct()} yüksek`;
-  const seg = segmented("Spor", [["football", `Futbol · ${hs.rows.length}`], ["basketball", `NBA · ${hn.rows.length}`], ["all", "Tümü"]], cur,
+  const seg = segmented("Spor", [["football", `Futbol · ${hs.rows.length}`], ["basketball", `Basketbol · ${hn.rows.length}`], ["all", "Tümü"]], cur,
     (x) => { state.vsport = x; render(); });
   const head = h("header", { class: "hd tight" }, h("h1", { class: "title" }, "Değerli"), h("p", { class: "lede" }, lede), seg);
   const empty = (title, text, link) => h("div", { class: "card pad vempty" }, h("p", { class: "sum-title" }, title),
@@ -2065,7 +2115,7 @@ function valueTracking(v) {
    (macanaliz.filtre.v1). Masaüstünde sıralanabilir tablo. */
 const OPT_PAGE = 50;
 const MARKET_NAMES = [["all", "Pazar: tümü"], ["result", "Sonuç"], ["double", "Çifte şans"], ["totals", "Gol (alt/üst)"],
-  ["btts", "KG"], ["handicap", "Handikap"]];
+  ["btts", "KG"], ["handicap", "Handikap"], ["team", "Takım golü"], ["range", "Toplam gol"], ["half", "İlk yarı"]]; // §50
 const SORT_NAMES = { value: "değer", odds: "oran", time: "saat", gap: "fark", match: "maç", pick: "seçim", required: "gereken", prob: "tahmin" };
 const SRC_CLS = { iddaa: "auto", elle: "man", "yurtdışı": "ext" };
 const BAND_CLS = { value: "good", low: "bad", fair: "plain", model: "muted" };
@@ -2088,7 +2138,7 @@ function optionRows() {
   return Options.collect(all, {
     now: new Date(),
     dayOf: (m) => (dayOf.has(m.id) ? dayOf.get(m.id) : null),
-    extra: (m) => optsOf(m).filter((o) => o.extra),
+    extra: (m) => optsOf(m).filter((o) => o.extra).concat(sideOpts(m)), // §49 side
     price: (m, o) => iddaaOf(m.id, o.key),
     prob: (m, o) => Decide.rowProb(m, o), // futbolda marjsız piyasa (değerle aynı olasılık)
     source: (m, o) => Iddaa.source(state.iddaa, m.id, o.key),
@@ -2463,7 +2513,7 @@ function viewSuggest(root) {
     onclick: () => { if (state.sport !== sp) { state.sport = sp; state.day = firstDay(); state.builderRes = null; render(); } } }, lab);
   const dayRender = () => { state.builderRes = null; render(); };
   const kids = [kuponHead("suggest"),
-    h("p", { class: "lede", style: "margin:-8px 6px 0" }, [state.sport === "basketball" ? "NBA" : "Futbol", day ? dayName(day, state.sport) : null,
+    h("p", { class: "lede", style: "margin:-8px 6px 0" }, [state.sport === "basketball" ? "Basketbol" : "Futbol", day ? dayName(day, state.sport) : null,
       iddaaStamp()].filter(Boolean).join(" · ")),
     h("div", { class: "chips", role: "group", "aria-label": "Spor ve gün" }, chip("football", "Futbol"), chip("basketball", "Basketbol"),
       days().length > 1 ? [h("span", { class: "chip-sep", "aria-hidden": "true" }), ...dayChipList(dayRender)] : null)];
@@ -2552,7 +2602,10 @@ function couponCard(day, kind, title, desc, render) {
 const BUILDER_STORE = "macanaliz.olustur.v1";
 function loadBuilder() { try { return Coupons.parseBuilder(localStorage.getItem(BUILDER_STORE)); } catch { return Coupons.builderDefaults(); } }
 function saveBuilder(s) { try { localStorage.setItem(BUILDER_STORE, Coupons.serializeBuilder(s)); } catch { /* kayıt yoksa bu oturumda kalır */ } }
-const BUILDER_MARKET_NAMES = { h2h: "Maç sonucu", double_chance: "Çifte şans", totals: "Alt/Üst", btts: "KG", corners: "Korner", nba: "NBA" };
+const BUILDER_MARKET_NAMES = { h2h: "Maç sonucu", double_chance: "Çifte şans", totals: "Alt/Üst", btts: "KG", team_goals: "Takım golü",
+  goal_range: "Toplam gol", handicap: "Handikaplı MS", half: "İlk yarı", corners: "Korner", nba: "Basketbol" }; // §51 "nba" anahtarı Euroleague'i de kapsar
+const SIDE_GROUP = { team_totals_home: "team_goals", team_totals_away: "team_goals", goal_range: "goal_range", handicap3: "handicap", // §49
+  ht_h2h: "half", ht_totals: "half", htft: "half" }; // §50
 /* Oluşturucu adayları: seçili günün futbol maçları + (NBA seçiliyse) aynı günün NBA gecesi. Başlamış, biten, diğer lig,
    kupona eklenemeyen, iddaa'da kapalı/bültende olmayan seçenek girmez. Oran iddaa, yoksa yurtdışı (çifte şansta sadece iddaa). */
 function builderEntries(day, s) {
@@ -2575,6 +2628,7 @@ function builderEntries(day, s) {
   };
   if (fd) for (const m of fd.matches) add(m, (o) => (["h2h", "double_chance", "totals", "btts"].includes(o.market) ? o.market : null));
   if (fd && s.markets.includes("corners")) for (const m of fd.matches) add(m, () => "corners", cornerOpts(m)); // §41 Coupons.custom sadece iddaa oranlıyı alır
+  if (fd) for (const m of fd.matches) add(m, (o) => SIDE_GROUP[o.market] || null, sideOpts(m)); // §49 sadece doğrudan oranlılar
   if (nd && s.markets.includes("nba")) for (const m of nd.matches) add(m, (o) => (["h2h", "spreads", "totals"].includes(o.market) ? "nba" : null));
   return out;
 }
@@ -2899,7 +2953,22 @@ function viewHistory(root) {
   kids.push(twoCol(left, right), h("p", { class: "foot" }, notes.join(" ")));
   root.replaceChildren(...kids.filter(Boolean));
 }
+/* §50 ilk yarı seçimi: devre skoru (resmi ya da devre arasında görülen) + gerekiyorsa maç skoru; devre skoru yoksa bekler. */
+function halfStatusText(l, b) {
+  const res = b ? History.legFromScore(l.key, b.score, b.ht) : null;
+  const sc = b && b.score && History.parseKey(l.key).market === "htft" ? ` · MS ${dash(b.score)}` : "";
+  if (l.manual) return `Elle: ${RESULT_NAMES[l.manual]}${res && b.official ? ` (otomatik: ${RESULT_NAMES[res]}, İY ${b.ht})` : ""}`;
+  if (b && b.ht) {
+    const tail = res ? ` → ${RESULT_NAMES[res]}${b.official ? "" : " (geçici)"}` : " · maç sonucu bekleniyor";
+    return `İY ${dash(b.ht)}${sc}${b.official ? "" : " (iddaa / geçici)"}${tail}${b.official || !res ? "" : " · resmi sonuç bekleniyor"}`;
+  }
+  if (l.status === "postponed") return "Ertelendi — iddaa kuralına göre elle sonuçlandır";
+  if (l.status === "cancelled") return "İptal — iddaa kuralına göre elle sonuçlandır";
+  if (l.status === "finished" || l.status === "aet") return `Skor ${l.score} · devre skoru bekleniyor (gelmezse elle sonuçlandır)`;
+  return new Date(l.kickoff) <= new Date() ? "Sonuç bekleniyor" : "Oynanmadı";
+}
 function legStatusText(l) {
+  if (History.isHalf(l.key)) return halfStatusText(l, History.legBasis(l));
   // §41 korner seçimi korner sayısıyla sonuçlanır (History.legBasis): metin de gol skorunu değil korneri yazar
   const b = History.legBasis(l), corner = !!b && b.kind === "corners", what = corner ? "korner" : "skor";
   const auto = b && b.official && b.score != null ? History.legFromScore(l.key, b.score) : null;
@@ -3070,7 +3139,7 @@ function viewPerformance(root) {
 }
 /* §44 Performans kartında fiyat avı satırı (bu cihaz, iddaa oranıyla; sunucu toplamına katılmaz). */
 function huntLine(sport) {
-  const sp = sport === "basketball" ? "basketball" : "football", name = sp === "basketball" ? "NBA" : "futbol";
+  const sp = sport === "basketball" ? "basketball" : "football", name = sp === "basketball" ? "basketbol" : "futbol";
   const s = Hunt.summary(state.hunt, sp);
   if (!s || !s.settled) return h("p", { class: "vnote" }, `iddaa fiyat avı (${name}, bu cihaz): henüz sonuçlanmış seçim yok.`);
   return h("p", { class: "vnote" }, `iddaa fiyat avı (${name}, bu cihaz, iddaa oranıyla; üstteki sayıya katılmaz): ${s.settled} seçim, `,

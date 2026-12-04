@@ -39,15 +39,18 @@ const Live = (() => {
     return { ok: true, isdiff: d.isdiff === true, version: numOrNull(d.version), events, scores, removed };
   }
 
-  const emptyTable = () => ({ version: 0, fetchedAt: null, events: {}, scores: {}, gone: {}, codes: {} });
+  const emptyTable = () => ({ version: 0, fetchedAt: null, events: {}, scores: {}, gone: {}, codes: {}, half: {} });
 
-  /* Tabloya yeni yanıtı katar (girdi değişmez). Tam yanıtta olmayan canlı maç ve farktaki rmi'de skoru görülmüş maç → gone. */
+  /* Tabloya yeni yanıtı katar (girdi değişmez). Tam yanıtta olmayan canlı maç ve farktaki rmi'de skoru görülmüş maç → gone.
+     §50 futbolda devre arası kodu (4) görülen maçın o anki skoru (normal süre `r`, yoksa `c`) = devre skoru → half (bellekte;
+     kalıcı kayıt kuponun prov.ht'si). */
   function merge(table, p, nowMs) {
     const t = { version: p.version || table.version, fetchedAt: nowMs, events: { ...table.events },
-      scores: p.isdiff ? { ...table.scores } : {}, gone: { ...table.gone }, codes: { ...table.codes } };
+      scores: p.isdiff ? { ...table.scores } : {}, gone: { ...table.gone }, codes: { ...table.codes }, half: { ...(table.half || {}) } };
     for (const e of p.events) t.events[e.id] = e;
     for (const [id, s] of Object.entries(p.scores)) {
       t.scores[id] = s;
+      if (s.code === HT.football) t.half[id] = s.homeReg != null && s.awayReg != null ? `${s.homeReg}-${s.awayReg}` : `${s.home}-${s.away}`;
       delete t.gone[id];
       const seen = t.codes[id] || [];
       if (!seen.includes(s.code)) t.codes[id] = [...seen, s.code];
@@ -99,8 +102,9 @@ const Live = (() => {
     return "Canlı";
   }
 
-  /* Maç görünümü: {state, label, score, settleScore, corners, settleCorners, provisional, certain, trusted} | null (tabloda
-     hiç yoksa). §41 corners: iddaa korner sayısı "ev-dep"; settleCorners sadece settleScore verildiğinde (bitti + güvenilir). */
+  /* Maç görünümü: {state, label, score, settleScore, corners, settleCorners, provisional, certain, trusted, half, firstHalf} | null
+     (tabloda hiç yoksa). §41 corners: iddaa korner sayısı "ev-dep"; settleCorners sadece settleScore verildiğinde (bitti + güvenilir).
+     §50 half: devre arasında görülen skor (futbol, güvenilir maç) | null; firstHalf: maç şu an ilk yarıda (kod 2). */
   function view(table, id, sport) {
     const live = table.scores[id], gone = table.gone[id];
     const s = live || (gone && gone.score);
@@ -117,12 +121,21 @@ const Live = (() => {
       else if (s.homeReg != null && s.awayReg != null) settleScore = `${s.homeReg}-${s.awayReg}`;
     }
     const corners = s.homeCo != null && s.awayCo != null ? `${s.homeCo}-${s.awayCo}` : null;
+    const half = sport === "football" && trusted && table.half && table.half[id] ? table.half[id] : null;
     return { state, label, score: `${s.home}-${s.away}`, settleScore, corners, settleCorners: settleScore != null ? corners : null,
-      provisional: settleScore != null, certain: ended && certain, trusted };
+      provisional: settleScore != null, certain: ended && certain, trusted, half, firstHalf: !!live && sport === "football" && s.code === 2 };
   }
 
   /* Kupon seçiminin canlı satır metni. §41 korner seçiminde gol skoru yerine iddaa korner sayısı. */
   function legText(key, v) {
+    if (History.isHalf(key)) { // §50 ilk yarı: devre skoru görüldüyse o, yoksa ilk yarıda güncel skor
+      const base = legTextFull(key, v);
+      if (v.half) return `İY ${String(v.half).replace("-", "–")} · ${base}`;
+      return v.firstHalf ? base : `${base} · devre skoru görülmedi, sonuç bekler`;
+    }
+    return legTextFull(key, v);
+  }
+  function legTextFull(key, v) {
     const k = History.parseKey(key), corner = !!k && k.market.startsWith("corners_");
     const dash = (x) => String(x).replace("-", "–");
     const val = corner ? (v.corners ? `korner ${dash(v.corners)}` : "korner sayısı yok") : dash(v.score);
@@ -141,11 +154,37 @@ const Live = (() => {
     if (!k) return false;
     if (k.market === "totals" || k.market === "corners_totals") return (k.outcome === "over" && result === "won") || (k.outcome === "under" && result === "lost");
     if (k.market === "btts") return (k.outcome === "yes" && result === "won") || (k.outcome === "no" && result === "lost");
+    if (k.market === "team_totals_home" || k.market === "team_totals_away") // §49
+      return (k.outcome === "over" && result === "won") || (k.outcome === "under" && result === "lost");
+    // §49 aralık: 6+ tutunca ve 0-1 yatınca kesin (gol azalmaz); 2-3 / 4-5'te "yatıyor" alttan da olabilir, kesin sayılmaz
+    if (k.market === "goal_range") return (k.outcome === "6+" && result === "won") || (k.outcome === "0-1" && result === "lost");
     return false;
+  }
+
+  /* §50 ilk yarı seçimi: devre skoru görüldüyse kesin (İY/MS'de ilk yarı tarafı tutmadıysa yattı, maç bitince tamamı); ilk
+     yarıda güncel skorla gidişat (İY alt/üst'te üst tuttu / alt yattı kesin); ikinci yarıda devre skoru görülmediyse null (tahmin yok). */
+  function halfState(key, v) {
+    const k = History.parseKey(key);
+    if (v.half) {
+      if (k.market === "htft") {
+        const fin = v.state === "ended" ? v.settleScore : null;
+        const r = History.legFromScore(key, fin, v.half);
+        if (r) return { result: r, decided: true, provisional: true, certain: r === "lost" || v.certain };
+        const now = History.legFromScore(key, v.score, v.half); // gidişat (ikinci yarı skoruyla)
+        return now ? { result: now, decided: false, provisional: false, certain: false } : null;
+      }
+      const r = History.legFromScore(key, null, v.half);
+      return r ? { result: r, decided: true, provisional: true, certain: true } : null;
+    }
+    if (!v.firstHalf || k.market === "htft") return null;
+    const r = History.legFromScore(key, null, v.score);
+    const early = k.market === "ht_totals" && ((k.outcome === "over" && r === "won") || (k.outcome === "under" && r === "lost"));
+    return r ? { result: r, decided: v.trusted && early, provisional: false, certain: false } : null;
   }
 
   /* Seçimin canlı durumu: {result, decided, provisional, certain} | null. */
   function legState(key, v) {
+    if (v && History.isHalf(key)) return halfState(key, v);
     if (!v || v.state === "gone") return null;
     const k = History.parseKey(key), corner = !!k && k.market.startsWith("corners_"); // §41
     if (v.state === "ended") {

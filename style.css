@@ -794,7 +794,7 @@ a.brow.lrow { color: var(--text); text-decoration: none; }
   .brow.lrow .bnum { font-size: 12.5px; }
 }
 /* §41 Tüm seçenekler tek satırı: En iyi 3 satırı + gereken sütunu; seçime dokununca altında detay (iddaa girişi). */
-.orow { grid-template-columns: minmax(0, 1fr) 40px 40px 56px 56px 44px; }
+.brow.orow { grid-template-columns: minmax(0, 1fr) 40px 40px 56px 56px 44px; }
 .orow-w + .orow-w { border-top: 1px solid var(--line); }
 .opick { background: none; border: 0; padding: 4px 0; margin: 0; color: var(--text); font: inherit; font-size: 14px; font-weight: 600;
   text-align: left; cursor: pointer; flex-wrap: nowrap; min-height: 44px; }
@@ -807,11 +807,11 @@ a.brow.lrow { color: var(--text); text-decoration: none; }
 .orow-d .opt-in { justify-content: flex-start; }
 .ocard { container-type: inline-size; }
 @container (max-width: 399px) { /* dar kart (telefon, masaüstü dar sütun): gereken sütunu detaya iner */
-  .orow { grid-template-columns: minmax(0, 1fr) 40px 54px 56px 44px; }
+  .brow.orow { grid-template-columns: minmax(0, 1fr) 40px 54px 56px 44px; }
   .orow .oreq { display: none; }
 }
 @container (max-width: 330px) { /* çok dar kart: sayı sütunları daralır, seçim adı 3 satıra kadar */
-  .orow { grid-template-columns: minmax(0, 1fr) 34px 42px 54px 40px; gap: 3px; padding-left: 12px; padding-right: 6px; }
+  .brow.orow { grid-template-columns: minmax(0, 1fr) 34px 42px 54px 40px; gap: 3px; padding-left: 12px; padding-right: 6px; }
   .orow .badd { width: 40px; }
   .orow .osrc { display: none; }
   .orow.bcols { font-size: 10px; } /* "Olasılık" 34 px sütuna sığsın */
