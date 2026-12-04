@@ -159,6 +159,36 @@ const Bulletin = (() => {
     return { pairs, learned, log: { teams, matches } };
   }
 
+  /* Diğer ligler (minor, 2026-12-04): iddaa lig id → bizim yarışma adı (lfa_service COMP_NAMES). Bu ligler iddaa_map'te
+     yok (sunucu eşlemez), takım adları LFA'dan. Ana lig + şampiyonluk turu id'leri (4 Aralık bülteni, competitions yanıtı).
+     POR/NED/BEL/SCO §48 açıkken futbolda; kapalıyken diğer liglere düşerler. */
+  const MINOR_COMPS = { 568: "Avusturya", 1209: "Avusturya", 345: "Çekya", 1258: "Çekya", 122: "İsviçre", 45241: "İsviçre",
+    262: "Yunanistan", 5441: "Yunanistan", 566: "Portekiz", 322: "Hollanda", 148: "Belçika", 1220: "Belçika",
+    149: "İskoçya", 19843: "İskoçya" };
+  /* Diğer lig eşlemesi: aynı yarışma, saat farkı ≤ 15 dk, en az bir takım adı uyuyor (nameFits) ve tek aday. Bir bizim maça
+     iki iddaa maçı düşerse ikisi de bırakılır. Takım öğrenilmez (iddaa takım haritasına LFA adı girmesin). LFA adları
+     iddaa'dakinden çok farklı olabiliyor (Líšeň = SK Artis Brno, OFI = Ofi Crete); yarışma + saat + tek aday yeterince dar. */
+  function matchMinor(events, ourMatches) {
+    const byOurs = new Map(), log = [];
+    for (const ev of events || []) {
+      const comp = MINOR_COMPS[ev.compId];
+      if (!comp) continue;
+      const cands = (ourMatches || []).filter((x) => x.competition === comp
+        && Math.abs(new Date(x.kickoff).getTime() - ev.kickoff) <= FALLBACK_TOL_MS
+        && (nameFits(ev.home, x.home) || nameFits(ev.away, x.away)));
+      if (cands.length !== 1) { log.push({ home: ev.home, away: ev.away, comp, n: cands.length }); continue; }
+      const id = cands[0].id;
+      if (!byOurs.has(id)) byOurs.set(id, []);
+      byOurs.get(id).push({ ev, match: cands[0], guessed: true });
+    }
+    const pairs = [];
+    for (const list of byOurs.values()) {
+      if (list.length === 1) pairs.push(list[0]);
+      else for (const p of list) log.push({ home: p.ev.home, away: p.ev.away, comp: p.match.competition, n: list.length });
+    }
+    return { pairs, log };
+  }
+
   /* Maçın iddaa oranı kaydedilebilecek seçenek anahtarları: data.json seçenekleri + §41 korner seçenekleri (corners.options)
      + §49 takım golü / gol aralığı / handikap, §50 ilk yarı (side.options). */
   const sideOptions = (match) => (match && match.side && match.side.options) || [];
@@ -175,10 +205,17 @@ const Bulletin = (() => {
     return false;
   }
 
-  /* Eşleşen maçın oranları → {odds: {anahtar: oran}, unknown}. unknown: tablo dışı ya da bizde karşılığı olmayan seçenek. */
+  /* Piyasa seçeneği olmayan maç (ön görünüm, 2026-12-04): data.json'da hiç seçenek yok (oranlar henüz çekilmedi). */
+  const optionless = (match) => !(match.options && match.options.length) && !optionKeys(match).size;
+  /* Kaba olasılık kurulabilir maç: seçeneksiz maç ya da diğer lig (minor, 2026-12-04: kendi modeli doğrulanmamış; kaba
+     olasılık modelden ayrı tutulur, karışmaz). İkisinde de iddaa'nın tablodaki her pazarı saklanır. */
+  const previewable = (match) => !!match && (match.sport === "minor" || optionless(match));
+
+  /* Eşleşen maçın oranları → {odds: {anahtar: oran}, unknown}. unknown: tablo dışı ya da bizde karşılığı olmayan seçenek.
+     Seçeneksiz maçta ve diğer ligde (ön görünüm) tablodaki her pazar saklanır: previewOptions bunlardan kaba olasılık kurar. */
   function oddsFor(ev, match, sport) {
     const table = MARKETS[sport] || {};
-    const known = optionKeys(match);
+    const known = optionKeys(match), all = previewable(match);
     const odds = {};
     let unknown = 0;
     for (const m of ev.markets) {
@@ -190,7 +227,7 @@ const Bulletin = (() => {
         let line = spec.line ? lineStr(m.line) : null;
         if (spec.neg && outcome === "away") line = lineStr(-Number(line));
         const key = keyOf(match.id, spec.market, outcome, line);
-        if (known.has(key) || linesHas(match, spec.market, outcome, line)) odds[key] = o.odd;
+        if (all || known.has(key) || linesHas(match, spec.market, outcome, line)) odds[key] = o.odd;
         else unknown++;
       }
     }
@@ -261,13 +298,111 @@ const Bulletin = (() => {
     return out;
   }
 
+  /* ---------- ön görünüm (2026-12-04): piyasa oranı gelmemiş maçta iddaa'dan kaba olasılık ----------
+     Seçeneksiz maçın (optionless) otomatik iddaa oranları pazar grubu (pazar + çizgi) başına güç yöntemiyle marjsızlaştırılır
+     (devig.remove_margin_power ile aynı). Grup eksikse (ör. 1X2'nin biri kapalı) o grup yok. Çifte şans kendi oranından değil,
+     MS'nin kaba olasılıklarından (toplam). Seçenekler preview: true; data.json seçeneklerine (m.options) hiç karışmaz →
+     fiyat avı, KARAR, En iyi 3, En olası, günün özeti, önerilen kuponlar ve ölçümler görmez. Piyasa seçeneği gelince maç
+     optionless olmaktan çıkar ve hiç ön görünüm kurulmaz (iki olasılık aynı anda görünmez). */
+  function powerDevig(prices) {
+    const inv = prices.map((p) => 1 / p), s0 = inv.reduce((a, x) => a + x, 0);
+    if (s0 <= 1) return inv.map((x) => x / s0);
+    const sum = (k) => inv.reduce((a, x) => a + x ** k, 0);
+    let lo = 1, hi = 2;
+    while (sum(hi) > 1) hi *= 2;
+    for (let i = 0; i < 60; i++) { const k = (lo + hi) / 2; if (sum(k) > 1) lo = k; else hi = k; }
+    const out = inv.map((x) => x ** hi), s = out.reduce((a, x) => a + x, 0);
+    return out.map((x) => x / s);
+  }
+  const OU = ["over", "under"], HDA = ["home", "draw", "away"];
+  const PREVIEW_OUTS = { totals: OU, btts: ["yes", "no"], handicap3: HDA, corners_totals: OU, team_totals_home: OU, team_totals_away: OU,
+    goal_range: ["0-1", "2-3", "4-5", "6+"], ht_h2h: HDA, ht_totals: OU, spreads: ["home", "away"],
+    htft: HDA.flatMap((a) => HDA.map((b) => `${a}/${b}`)) };
+  const outsOf = (market, sport) => (market === "h2h" ? (sport === "basketball" ? ["home", "away"] : HDA) : PREVIEW_OUTS[market]);
+  const ht = (oc, m, full) => (oc === "draw" ? "berabere" : `${oc === "home" ? m.home : m.away} ${full ? "kazanır" : "önde"}`);
+  /* Okunur ad (sunucunun ui/cards.pick_text ve side_markets biçimiyle aynı): [label, pick]. */
+  function previewText(m, market, oc, line) {
+    const nba = m.sport === "basketball", team = oc === "home" ? m.home : m.away;
+    const ou = oc === "over" ? "Üst" : "Alt", L = line == null ? "" : String(line);
+    switch (market) {
+      case "h2h": return [`MS${SHORT[oc]}`, oc === "draw" ? "Beraberlik" : `${team} kazanır`];
+      case "double_chance": return [oc, oc];
+      case "totals": return [`${ou} ${L}`, nba ? `${ou} ${L}` : `${ou} ${L} gol`];
+      case "btts": return oc === "yes" ? ["KG Var", "KG Var"] : ["KG Yok", "KG Yok"];
+      case "handicap3": return [`HMS${SHORT[oc]} (${hcap(line)})`, oc === "draw" ? `Beraberlik (${hcap(line)})` : `${team} (${hcap(line)}) kazanır`];
+      case "corners_totals": return [`${ou} ${L}`, `${ou} ${L} korner`];
+      case "team_totals_home": case "team_totals_away": {
+        const home = market === "team_totals_home";
+        return [`${home ? "Ev" : "Dep"} ${ou} ${L}`, `${home ? m.home : m.away} ${ou} ${L} gol`];
+      }
+      case "goal_range": return [`${oc} gol`, `Toplam ${oc} gol`];
+      case "ht_h2h": return [`İY ${SHORT[oc]}`, `İlk yarı ${ht(oc, m, false)}`];
+      case "ht_totals": return [`İY ${ou} ${L}`, `İlk yarı ${ou} ${L} gol`];
+      case "htft": {
+        const [a, b] = oc.split("/");
+        return [`İY/MS ${SHORT[a]}/${SHORT[b]}`, `İY/MS ${SHORT[a]}/${SHORT[b]} (${ht(a, m, false)}, ${ht(b, m, true)})`];
+      }
+      case "spreads": return [`${team} ${signed(line)}`, `${team} ${signed(line)}`];
+      default: return [oc, oc];
+    }
+  }
+  /* odds: maçın otomatik iddaa oranları {anahtar: oran} (Iddaa kaydındaki auto). Seçeneksiz olmayan maçta []. */
+  function previewOptions(match, odds) {
+    if (!match || !previewable(match) || !odds) return [];
+    const groups = new Map(); // "pazar|grup çizgisi" → {market, gline, prices: {sonuç: [anahtar, oran, çizgi]}}
+    for (const [key, price] of Object.entries(odds)) {
+      const k = parseKey(key);
+      if (!k || k.id !== String(match.id) || !(price > 1) || k.market === "double_chance") continue;
+      const outs = outsOf(k.market, match.sport);
+      if (!outs || !outs.includes(k.outcome)) continue;
+      const gline = k.line == null ? "" : lineStr(k.market === "spreads" && k.outcome === "away" ? -k.line : k.line);
+      const g = `${k.market}|${gline}`;
+      if (!groups.has(g)) groups.set(g, { market: k.market, gline, prices: {} });
+      groups.get(g).prices[k.outcome] = [key, price, k.line];
+    }
+    const out = [];
+    const push = (key, market, outcome, line, p) => {
+      if (!(p > 0 && p < 1)) return;
+      const [label, pick] = previewText(match, market, outcome, line);
+      const q = r4(p);
+      out.push({ key, market, outcome, line, label, pick, prob: q, market_prob: null, model_prob: null,
+        fair: Math.round(100 / q) / 100, price: null, addable: true, preview: true });
+    };
+    let h2h = null;
+    for (const g of groups.values()) {
+      const outs = outsOf(g.market, match.sport);
+      if (!outs.every((o) => g.prices[o])) continue; // eksik grup: oranlar bir arada değil, marj çıkarılamaz
+      const probs = powerDevig(outs.map((o) => g.prices[o][1]));
+      outs.forEach((o, i) => push(g.prices[o][0], g.market, o, g.prices[o][2], probs[i]));
+      if (g.market === "h2h" && outs.length === 3) h2h = Object.fromEntries(outs.map((o, i) => [o, probs[i]]));
+    }
+    if (h2h) {
+      const dc = { "1X": h2h.home + h2h.draw, 12: h2h.home + h2h.away, X2: h2h.draw + h2h.away };
+      for (const oc of ["1X", "12", "X2"]) {
+        const key = keyOf(match.id, "double_chance", oc, null);
+        if (odds[key] > 1) push(key, "double_chance", oc, null, dc[oc]);
+      }
+    }
+    return out;
+  }
+  /* Maç detayı ve oluşturucudaki açıklama. no_odds'a göre ne zaman piyasa oranı geleceği. */
+  const PREVIEW_WHEN = { intraday: "maç günü 18:00", evening: "bu akşam", tomorrow: "yarın akşam" };
+  /* Diğer ligler: piyasa oranı hiç gelmez; kendi model (doğrulanmamış) ayrı kartta. */
+  const MINOR_NOTE = "iddaa'dan · marjı yüksek, kaba tahmin. Kendi modelden (doğrulanmamış) ayrı; KARAR, öneriler ve ölçümlere girmez.";
+  function previewNote(m) {
+    if (m && m.sport === "minor") return MINOR_NOTE;
+    const w = m && PREVIEW_WHEN[m.no_odds];
+    return `iddaa'dan · marjı yüksek, kaba tahmin. Piyasa oranı gelince güncellenir${w ? ` (${w})` : ""}.`;
+  }
+
   /* Çekme zamanı geldi mi: spor hiç denenmediyse ya da son deneme 2 saatten eskiyse. */
   function due(status, sport, nowMs) {
     const t = status && status[sport] && Date.parse(status[sport].lastTry);
     return !Number.isFinite(t) || nowMs - t >= EVERY_MS;
   }
 
-  return { MARKETS, url, parse, match, normName, nameFits, oddsFor, collect, extraOptions, due, parseKey, optionKeys, sideOptions };
+  return { MARKETS, url, parse, match, normName, nameFits, oddsFor, collect, extraOptions, due, parseKey, optionKeys, sideOptions,
+    optionless, previewable, powerDevig, previewOptions, previewNote, MINOR_COMPS, matchMinor, MINOR_NOTE };
 })();
 
 if (typeof module !== "undefined") module.exports = Bulletin;

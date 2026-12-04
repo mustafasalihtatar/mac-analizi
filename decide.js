@@ -155,6 +155,13 @@ const Decide = (() => {
     }
     return [...best.values()].sort((x, y) => y.prob - x.prob || y.ev - x.ev).slice(0, n == null ? 3 : n);
   }
+  /* Diğer ligler "En olası" (2026-12-04): ctx.options iddaa'dan kaba seçenekleri (Bulletin.previewOptions, preview: true) verir;
+     kural mostLikely ile aynı (oran ≥ 1,40, aynı pazardan bir seçim, perMatch). Kaba olasılık aynı oranlardan çıktığı için
+     değer hep marj kadar eksi: ev/band null döner (gösterilmez). Kaba olmayan seçenek (kendi model) hiç girmez. */
+  function previewLikely(matches, ctx, n, opts) {
+    const c = { ...ctx, minor: null, options: (m) => (ctx.options(m) || []).filter((o) => o.preview) };
+    return mostLikely(matches, c, n, opts).map((r) => ({ ...r, ev: null, band: null, preview: true }));
+  }
   /* Değer rengi: eksi kırmızı ("bad"), oynanabilir eşiği (+%2) ve üstü yeşil ("good"), arası renksiz (null). */
   const evTone = (ev) => (ev == null ? null : ev < -EPS ? "bad" : ev >= PLAY - EPS ? "good" : null);
 
@@ -432,7 +439,7 @@ const Decide = (() => {
   }
 
   return { noOddsText, PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, SCOPES, SCOPE_TEXT,
-    isExtra, isEuroleague, parseScope, scopeMatches, hasExtra, compTitle, nameParts, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
+    isExtra, isEuroleague, parseScope, scopeMatches, hasExtra, compTitle, nameParts, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, previewLikely, evTone, listEdge, daySummary, huntDaySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, noModel, blendShown, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();

@@ -297,9 +297,10 @@ const History = (() => {
   function byType(coupons) {
     return TYPES.map((t) => ({ type: t, name: TYPE_NAMES[t], ...summarize(coupons.filter((c) => normType(c.type) === t)) }));
   }
-  /* Modelin tahmin ettiği tutma ihtimali ile gerçekleşen: sadece tuttu/yattı kesinleşmiş ve ihtimali bilinen kuponlar. */
+  /* Modelin tahmin ettiği tutma ihtimali ile gerçekleşen: sadece tuttu/yattı kesinleşmiş ve ihtimali bilinen kuponlar.
+     Ön görünüm seçimi olan kupon (olasılık iddaa'dan kaba tahmin, 2026-12-04) ölçüme girmez. */
   function calibration(coupons) {
-    const rows = coupons.map((c) => ({ p: c.totalProb, r: settle(c).status }))
+    const rows = coupons.filter((c) => !c.legs.some((l) => l && l.preview)).map((c) => ({ p: c.totalProb, r: settle(c).status }))
       .filter((x) => finite(x.p) && (x.r === "won" || x.r === "lost"));
     if (!rows.length) return { n: 0, expectedRate: null, actualRate: null, expectedWins: 0, actualWins: 0, bins: [] };
     const exp = rows.reduce((a, x) => a + num(x.p), 0), act = rows.filter((x) => x.r === "won").length;
@@ -340,7 +341,7 @@ const History = (() => {
       totalOdds: round2(price), totalProb, unverified: legs.some((l) => l.verified === false),
       legs: legs.map((l) => ({ key: l.key, matchId: l.matchId, pick: l.pick, match: l.match, competition: l.competition || "",
         kickoff: l.kickoff, price: round2(num(l.price)), prob: finite(l.prob) ? num(l.prob) : null, fair: !!l.fair,
-        verified: l.verified !== false, status: null, score: null, manual: null, prov: null })),
+        verified: l.verified !== false, status: null, score: null, manual: null, prov: null, ...(l.preview ? { preview: true } : {}) })),
     };
   }
   const emptyStore = () => ({ version: VERSION, budget: null, coupons: [] });
