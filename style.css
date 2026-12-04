@@ -751,6 +751,7 @@ details.more p { line-height: 1.45; margin-bottom: 8px; }
 .qbar-names span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qbar-names span:nth-child(2):not(:last-child) { text-align: center; }
 .qtiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.qtiles.two { grid-template-columns: repeat(2, minmax(0, 1fr)); } /* §48 modelsiz yeni yarışma: Eksikler kutusu yok */
 .qtile { background: var(--surface-2); border-radius: 10px; padding: 6px 6px 7px; display: flex; flex-direction: column; align-items: center;
   text-align: center; min-width: 0; }
 .qtile small { font-size: 11px; color: var(--muted); }

@@ -212,6 +212,14 @@ const Decide = (() => {
   }
   /* Üst karttaki 3 kutu: [{label, big, small|null}]. Futbol: en olası skor (+2 alternatif), beklenen gol, eksikler.
      NBA: beklenen fark, toplam sayı, eksikler (resmi rapor). */
+  /* §48 modelsiz yeni yarışma maçı (data.json `extra`): kendi model ve harman yok, her olasılık piyasadan. Mevcut yarışmalarda
+     (extra yok) false: oradaki görünüm değişmez. */
+  function noModel(m) {
+    return !!m && m.sport !== "basketball" && !!m.extra
+      && !(m.options || []).some((o) => o.model_prob != null || o.blend_prob != null);
+  }
+  /* Harman sitede gösteriliyor mu: genel ayar (use_on_site), modelsiz yeni yarışma maçında hayır. */
+  const blendShown = (m, useOnSite) => !!useOnSite && !noModel(m);
   function tiles(m) {
     const e = m.expected || {};
     if (m.sport === "basketball") {
@@ -228,9 +236,10 @@ const Decide = (() => {
     const j = m.injuries;
     const miss = (s) => (j && j[s] ? j[s].missing.length : 0);
     const hit = j ? (miss("home") > miss("away") ? m.home : miss("away") > miss("home") ? m.away : null) : null;
-    return [{ label: "En olası skor", big: ts.length ? sc(ts[0].score) : "–", small: ts.length > 1 ? ts.slice(1, 3).map((t) => sc(t.score)).join(" · ") : null },
+    const out = [{ label: "En olası skor", big: ts.length ? sc(ts[0].score) : "–", small: ts.length > 1 ? ts.slice(1, 3).map((t) => sc(t.score)).join(" · ") : null },
       { label: "Beklenen gol", big: e.home == null ? "–" : `${fx(e.home, 1)}–${fx(e.away, 1)}`, small: e.home == null ? null : `toplam ${fx(e.home + e.away, 1)}` },
       { label: "Eksikler", big: j ? `${miss("home")} · ${miss("away")}` : "–", small: !j ? "veri yok" : hit ? `${hit} etkilenir` : "denk" }];
+    return !j && noModel(m) ? out.slice(0, 2) : out; // §48 yeni yarışmada eksik verisi hiç gelmez: boş kutu yerine iki kutu
   }
   /* KARAR kartının metinleri. auto: otomatik iddaa çekme açık mı (oran yoksa nedeni). */
   const BADGES = { play: ["Oynanabilir", "good"], close: ["Yakın ama eksi", "warn"], skip: ["iddaa'da oynama", "bad"],
@@ -411,7 +420,7 @@ const Decide = (() => {
 
   return { noOddsText, PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, SCOPES, SCOPE_TEXT,
     isExtra, parseScope, scopeMatches, hasExtra, compTitle, nameParts, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
-    parseMatchPath, rankText, BAR_MIN, barLabels, tiles, verdictView, valueSections, valueTags, trackSummary,
+    parseMatchPath, rankText, BAR_MIN, barLabels, tiles, noModel, blendShown, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();
 

@@ -108,7 +108,8 @@ function pbar(vals, kind) {
 }
 /* Sitede gösterilen MS olasılığı harman mı (futbol §26-5, NBA §28 ayrı karar). */
 const nbaBlend = () => (DATA.performance_nba && DATA.performance_nba.blend) || null;
-const blendOn = (m) => (m.sport === "basketball" ? !!(nbaBlend() && nbaBlend().use_on_site) : !!(DATA.blend && DATA.blend.use_on_site));
+const blendOn = (m) => (m.sport === "basketball" ? !!(nbaBlend() && nbaBlend().use_on_site)
+  : Decide.blendShown(m, DATA.blend && DATA.blend.use_on_site)); // §48 modelsiz yeni yarışmada harman yok
 
 const STALE_MS = 12 * 3600 * 1000;
 const PROGRAM_STALE_MS = 36 * 3600 * 1000; // diğer liglerin maç programı günde bir yenilenir
@@ -1145,7 +1146,7 @@ function qHead(m) {
     hl ? h("div", { class: "qtitle" }, h("p", { class: "eyebrow" }, isDone(m) ? "Maç öncesi tahmin" : "Tahmin"), h("h2", {}, hl.title), h("p", { class: "qsub" }, hl.sub))
       : h("p", { class: "qsub" }, noOdds ? `${noOdds[0].toUpperCase()}${noOdds.slice(1)}: olasılıklar maçtan önceki akşam eklenir.` : "Bu maç için olasılık yok."),
     vals ? qBar(m, vals) : null,
-    isDone(m) || noOdds ? null : h("div", { class: "qtiles" }, qTiles(m)),
+    isDone(m) || noOdds ? null : ((t) => h("div", { class: t.length === 2 ? "qtiles two" : "qtiles" }, t))(qTiles(m)),
     noOdds ? null : sourceTag(m));
 }
 function verdictCard(m) {
@@ -1239,7 +1240,7 @@ function compareBody(m) {
   const line = (lab, v, kind) => (v ? h("div", { class: "cmp-row" }, h("span", { class: "lbl" }, lab), pbar(v, kind), h("span", { class: "nums" }, r3(v).replaceAll("·", " · "))) : null);
   return [padCard(
     minor ? line("Model", shown) : [line(bl ? "Harman" : "Piyasa", shown), bl ? line("Piyasa", mk) : null, line("Model", md, "model")],
-    !minor && !md ? h("p", { class: "bars-cap" }, "Kendi model bu maçta yok.") : null,
+    !minor && !md ? h("p", { class: "bars-cap" }, Decide.noModel(m) ? "Bu yarışmada kendi model yok; olasılıklar piyasadan." : "Kendi model bu maçta yok.") : null,
     h("p", { class: "bars-cap" }, m.sport === "basketball" ? "Sıra: ev · deplasman." : "Sıra: 1 · X · 2.")), explain(m)];
 }
 const secTitle = (el) => { const t = el && el.querySelector && el.querySelector(":scope > .sec-h"); return t ? t.textContent : null; };
@@ -1247,8 +1248,10 @@ function summaryAccs(m, wide) {
   const minor = isMinor(m), nba = m.sport === "basketball";
   const shown = probs3(m, "prob"), mk = probs3(m, "market_prob"), md = probs3(m, "model_prob");
   const out = [];
-  const cmpSub = minor ? `Model ${r3(shown)}` : [md ? `Model ${r3(md)}` : "Model yok", mk ? `piyasa ${r3(mk)}` : null].filter(Boolean).join(" · ");
-  out.push(acc(nba ? "Model ve piyasa" : minor ? "Model" : "Model, piyasa, harman", cmpSub, () => compareBody(m), wide));
+  const bare = Decide.noModel(m); // §48 modelsiz yeni yarışma: sadece piyasa
+  const cmpSub = minor ? `Model ${r3(shown)}` : bare ? `${mk ? `${r3(mk)} · ` : ""}kendi model yok`
+    : [md ? `Model ${r3(md)}` : "Model yok", mk ? `piyasa ${r3(mk)}` : null].filter(Boolean).join(" · ");
+  out.push(acc(nba ? "Model ve piyasa" : minor ? "Model" : bare ? "Piyasa olasılığı" : "Model, piyasa, harman", cmpSub, () => compareBody(m), wide));
   if (!nba && !minor) {
     const t = m.odds_trend, pts = t && t.points;
     out.push(acc("Oran hareketi", pts && pts.length > 1 ? `${fmtDayMonth(pts[0][0])}'dan beri` : "Oran henüz değişmedi",
@@ -1271,6 +1274,11 @@ function summaryAccs(m, wide) {
     return out;
   }
   const s = m.stats, xh = s && s.home && s.home.xg_form, xa = s && s.away && s.away.xg_form;
+  if (bare) { // §48 yeni yarışmada takım verisi (LFA) yok: boş açılır bölüm yerine, içerik varsa göster
+    const x = pick(["xG · son 5 maç ortalaması", "İstatistik", "xG", "Eksik oyuncular", "Form", "Puan durumu", "Aralarındaki son maçlar"]);
+    if (x.length) out.push(acc("Takım bilgisi", null, () => x, wide));
+    return out;
+  }
   out.push(acc("İstatistik ve xG", xh || xa ? `xG ${xh ? fmtDec(xh.xg_for, 2) : "–"} – ${xa ? fmtDec(xa.xg_for, 2) : "–"} · korner, kart` : "korner, kart, gol yüzdeleri",
     () => { const x = pick(["xG · son 5 maç ortalaması", "İstatistik", "xG"]); return x.length ? x : [h("p", { class: "empty-sm" }, "Bu maç için istatistik yok.")]; }, wide));
   const j = m.injuries;
@@ -1741,9 +1749,9 @@ function goalsTab(m, render) {
   const ts = m.stats && m.stats.top_scores;
   if (ts && ts.length) {
     out.push(sec("En olası skorlar", padCard(h("div", { class: "scores" }, ts.map((t) => h("div", { class: "sc" }, h("b", {}, t.score), h("span", {}, pct(t.p)))))),
-      h("p", { class: "sec-note" }, minor ? "Kendi modelden." : "Sitede gösterilen olasılıklarla.")));
+      h("p", { class: "sec-note" }, minor ? "Kendi modelden." : Decide.noModel(m) ? "Piyasa olasılıklarından." : "Sitede gösterilen olasılıklarla.")));
   }
-  if (!minor && tot.length) out.push(h("p", { class: "foot" }, "Model gol sayısını genelde piyasadan az bekliyor; alt/üst farklarına bu gözle bak."));
+  if (!minor && !Decide.noModel(m) && tot.length) out.push(h("p", { class: "foot" }, "Model gol sayısını genelde piyasadan az bekliyor; alt/üst farklarına bu gözle bak."));
   if (out.filter(Boolean).length === 0) out.push(h("p", { class: "empty" }, "Bu maç için gol pazarı yok."));
   return out;
 }
@@ -1875,6 +1883,8 @@ function nbaTeams(m) {
 function explain(m) {
   const minor = isMinor(m), nba = m.sport === "basketball";
   const ps = minor ? [minorNote().textContent]
+    : Decide.noModel(m) ? ["Piyasa: oranlardan bahis şirketi payı ayıklanmış olasılık. Bu yarışmada kendi model yok; sayıların hepsi (en olası skor ve beklenen gol dahil) piyasadan.",
+      "KARAR, günün özeti ve fiyat avı futbolda zaten piyasanın marjsız olasılığını kullanır. Bu yarışma önerilen kuponlara girmez; kendi kuponunda seçilebilir."]
     : nba ? ["Piyasa: oranlardan bahis şirketi payı ayıklanmış olasılık. Model: oranlara bakmadan son 3 sezonun NBA maçlarından kurduğumuz model (hücum/savunma rating'i, pace, ev avantajı, dinlenme ve resmi sakatlık raporundaki eksikler).",
       `Model piyasadan ${Math.round(EDGE * 100)}+ puan ayrılınca rozetle işaretlenir. NBA'de geçmiş oran olmadığı için model ile piyasa canlıda karşılaştırılıyor; 300 maç dolunca harman denenecek (Performans). Maç sonucu uzatmalar dahildir.`]
     : ["Piyasa: oranlardan bahis şirketi payı ayıklanmış olasılık. Model: oranlara bakmadan geçmiş maçlardan (gol ve xG) kurduğumuz model; Süper Lig, 5 büyük lig ve Avrupa kupalarında, diğerlerinde yok.",
