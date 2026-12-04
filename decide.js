@@ -34,6 +34,25 @@ const Decide = (() => {
   }
   const isLive = (v) => !!v && (v.state === "live" || v.state === "ht");
 
+  /* §48 Bugün lig süzgeci: "all" Tümü | "big" Büyük ligler (mevcut 13 yarışma) | "other" Diğer (yeni yarışmalar: data.json
+     maçında `extra`). Süzgeç sadece futbolda; NBA ve diğer ligler (minor) olduğu gibi. Kayıt değeri bozuksa "all". */
+  const SCOPES = ["all", "big", "other"];
+  const SCOPE_TEXT = { all: "Tümü", big: "Büyük ligler", other: "Diğer" };
+  const isExtra = (m) => !!(m && m.extra);
+  const parseScope = (v) => (SCOPES.includes(v) ? v : "all");
+  function scopeMatches(matches, scope) {
+    const sc = parseScope(scope), list = matches || [];
+    if (sc === "all") return list;
+    return list.filter((m) => m.sport !== "football" || (sc === "other") === isExtra(m));
+  }
+  /* Süzgeç gösterilsin mi: futbol verisinde en az bir yeni yarışma maçı varsa (yeni yarışmalar kapalıyken görünüm aynı). */
+  const hasExtra = (days) => (days || []).some((d) => (d.matches || []).some(isExtra));
+  /* Lig başlığı: kupada tur varsa "Türkiye Kupası · Son 16", yoksa yarışma adı. */
+  /* Türkçe yarışma adındaki yabancı kelimeler (büyük harfte "CHAMPİONSHİP" olmasın): [{t, en}] parçaları; ayraçlar korunur. */
+  const FOREIGN = /^(Championship|Premiership|Eredivisie|Cup|FA|Pro)$/;
+  const nameParts = (text) => String(text || "").split(/(\s+)/).filter((x) => x !== "").map((t) => ({ t, en: FOREIGN.test(t) }));
+  const compTitle = (m) => (m && m.extra && m.extra.kind === "cup" && m.extra.round ? `${m.extra.name} · ${m.extra.round}` : m.competition);
+
   /* TAHMİN başlığı. probs: futbol [1, X, 2], NBA [ev, dep] (sitede gösterilen). Kurallar sırayla, ilk uyan:
      NBA → favori kazanır; en yüksek ≥ %50 → kazanır; üçü 6 puan içinde → dengeli; ev+X ≥ %65 ve ev > dep → ev kaybetmez
      (dep için tersi); hiçbiri → en olası taraf biraz önde. Karşılaştırmalar ekranda görünen tam yüzdelerle. */
@@ -390,7 +409,8 @@ const Decide = (() => {
     return m && NO_ODDS_TEXT[m.no_odds] && !(m.options && m.options.length) ? NO_ODDS_TEXT[m.no_odds] : null;
   }
 
-  return { noOddsText, PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
+  return { noOddsText, PLAY, CLOSE, EXTREME, BAND_TEXT, breakEven, bandOf, valueProb, rowProb, liveCount, isLive, SCOPES, SCOPE_TEXT,
+    isExtra, parseScope, scopeMatches, hasExtra, compTitle, nameParts, headline, verdict, matchBand, bestOptions, LIKELY_MIN_PRICE, mostLikely, evTone, listEdge, daySummary, huntDaySummary,
     parseMatchPath, rankText, BAR_MIN, barLabels, tiles, verdictView, valueSections, valueTags, trackSummary,
     backupState, versionText, splitCoupons, valueQuestion, modelQuestion, favoriteQuestion, levelNote, nbaLevelNote, legsName, VERDICT_TEXT, rowView, canAdd, optionSource, thinHead };
 })();

@@ -73,6 +73,10 @@ const Coupons = (() => {
     return [];
   }
 
+  /* §48 yeni yarışma maçı (data.json `extra`) önerilen kuponlara (Düşük risk, Riskli, Market fişi) girmez; sunucu havuzu zaten
+     onları içermez, bu ikinci koruma (ctx.excluded(maç) → true). "Kendi kuponunu oluştur" (custom) etkilenmez. */
+  const excl = (ctx, m) => !!(ctx && ctx.excluded && ctx.excluded(m));
+
   /* Kuponun gösterilecek hali.
      ctx: {fetched, coverTo (ms|NaN), dayStart (ms), price(maç, anahtar) → iddaa oranı|null, source(maç, anahtar) → "iddaa"|"elle"|null,
            inBulletin(maç), kickoff(maç) → ms, started(maç), option(maç, anahtar) → {prob, price}|null (havuz yoksa)}
@@ -83,7 +87,7 @@ const Coupons = (() => {
     const lim = limits || {};
     const srcLegs = (coupon.legs || []).map((l) => {
       const p = (coupon.pool || []).find((x) => x.key === l.key) || (ctx.option && ctx.option(l.match, l.key));
-      return p ? { match: l.match, key: l.key, prob: p.prob, price: p.price } : null;
+      return p && !excl(ctx, l.match) ? { match: l.match, key: l.key, prob: p.prob, price: p.price } : null;
     }).filter(Boolean);
     const asIs = (mode) => ({ mode, legs: srcLegs.map((l) => ({ ...l, src: "yurtdışı" })),
       total_odds: coupon.total_odds, total_prob: coupon.total_prob, replaced: 0, closed: 0, unmatched: 0, short: false });
@@ -94,7 +98,7 @@ const Coupons = (() => {
     const entries = [];
     const unmatched = new Set();
     pool.forEach((p, idx) => {
-      if (ctx.started(p.match)) return; // başlamış maç iddaa'da oynanamaz
+      if (ctx.started(p.match) || excl(ctx, p.match)) return; // başlamış maç iddaa'da oynanamaz
       const price = ctx.price(p.match, p.key), kickoff = ctx.kickoff(p.match);
       if (price == null) {
         // bülten bu maçın saatine gelmedi (günün son maçları): yurtdışı oranla kalır
@@ -171,7 +175,7 @@ const Coupons = (() => {
     const live = !!(ctx && ctx.fetched) && dayCovered(ctx.dayStart, ctx.coverTo);
     const out = [];
     (coupon.pool || []).forEach((p, idx) => {
-      if (ctx && ctx.started(p.match)) return;
+      if ((ctx && ctx.started(p.match)) || excl(ctx, p.match)) return;
       const kickoff = ctx ? ctx.kickoff(p.match) : 0;
       const price = live ? ctx.price(p.match, p.key) : null;
       if (price != null) out.push({ match: p.match, key: p.key, prob: p.prob, price, src: ctx.source(p.match, p.key) || "iddaa", kickoff, idx });

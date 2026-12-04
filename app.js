@@ -298,6 +298,19 @@ function loadIddaa() {
 function persistIddaa(s) {
   try { localStorage.setItem(ISTORE, Iddaa.serialize(s)); return true; } catch { return false; }
 }
+/* ---------- §48 Bugün lig süzgeci (Tümü / Büyük ligler / Diğer; macanaliz.ligsuzgec.v1, sadece futbolda) ---------- */
+const SCOPE_STORE = "macanaliz.ligsuzgec.v1";
+function loadScope() {
+  try { return Decide.parseScope(localStorage.getItem(SCOPE_STORE)); } catch { return "all"; }
+}
+function saveScope(v) {
+  try { localStorage.setItem(SCOPE_STORE, v); } catch { /* kayıt alanı kapalı: bu oturumda bellekte */ }
+}
+state.scope = loadScope(); // SCOPE_STORE'dan sonra (const TDZ)
+/* Süzgeç bu sporda geçerli mi: futbol ve veride yeni yarışma maçı var (yoksa çip görünmez, liste aynı). */
+const scopeOn = () => state.sport === "football" && !!DATA && Decide.hasExtra(DATA.football);
+const curScope = () => (scopeOn() ? state.scope : "all");
+const scoped = (d) => (d ? Decide.scopeMatches(d.matches, curScope()) : []);
 /* ---------- §44 iddaa fiyat avı (futbol Değerli; hunt.js) ----------
    Liste: iddaa oranı × piyasanın güç yöntemiyle marjsız olasılığı − 1 ≥ eşik (model yok). Takip bu cihazda
    (macanaliz.fiyatavi.v1): sadece iddaa'dan otomatik çekilen oranla listeye girenler, ilk görüldüğü andaki değerlerle;
@@ -349,6 +362,7 @@ function iddaaCtx(sport) {
     inBulletin: (m) => Iddaa.autoKeys(state.iddaa, m).length > 0,
     kickoff: (m) => (ref(m) ? new Date(ref(m).match.kickoff).getTime() : NaN),
     started: (m) => !!ref(m) && started(ref(m).match),
+    excluded: (m) => !!ref(m) && Decide.isExtra(ref(m).match), // §48 yeni yarışmalar önerilen kuponlara girmez
     option: (m, key) => {
       const o = ref(m) && optionByKey(ref(m).match, key);
       return o ? { prob: o.prob, price: o.price } : null;
@@ -825,10 +839,11 @@ function sportChips(onChange) {
     onclick: () => { if (state.sport !== sp) { state.sport = sp; state.day = firstDay(); onChange(); } } }, lab);
   return [chip("football", "Futbol"), chip("basketball", "Basketbol"), DATA.minor ? chip("minor", "Diğer ligler") : null];
 }
-function dayChipList(onChange) {
+function dayChipList(onChange, count) {
+  const cnt = count || ((d) => d.matches.length); // Bugün: §48 süzülmüş sayı
   return days().map((d, i) => h("button", { type: "button", class: "chip", "aria-pressed": state.day === i,
-    "aria-label": `${dayName(d, state.sport)}, ${d.label}, ${d.matches.length} maç`,
-    onclick: () => { state.day = i; onChange(); } }, dayName(d, state.sport, true), h("span", { class: "n" }, d.matches.length)));
+    "aria-label": `${dayName(d, state.sport)}, ${d.label}, ${cnt(d)} maç`,
+    onclick: () => { state.day = i; onChange(); } }, dayName(d, state.sport, true), h("span", { class: "n" }, cnt(d))));
 }
 /* §40 "önce karar": KARAR / nokta / en iyi seçenekler için iddaa bağlamı (decide.js). */
 const decideCtx = { price: (id, key) => iddaaOf(id, key), options: (m) => optsOf(m), started: (m) => started(m), minor: (m) => isMinor(m) };
@@ -883,11 +898,16 @@ function daySummaryCard(day) {
 function viewToday(root) {
   const render = () => (WIDE.matches ? reselectFirst() : viewToday(root));
   if (state.sport === "minor" && !DATA.minor) { state.sport = "football"; state.day = firstDay(); }
-  const day = days()[state.day];
+  const day0 = days()[state.day];
+  // §48 lig süzgeci: canlı, En olası, günün özeti ve liste süzülmüş maçlarla
+  const day = day0 ? { ...day0, matches: scoped(day0) } : day0;
   const nLive = day ? Decide.liveCount(day.matches, liveOf) : 0;
   if (!nLive) state.liveOnly = false;
   const list = day ? (state.liveOnly ? day.matches.filter((m) => Decide.isLive(liveOf(m.id))) : day.matches) : [];
   const n = day ? day.matches.length : 0;
+  const scopeChips = scopeOn() ? h("div", { class: "chips scope", role: "group", "aria-label": "Lig süzgeci" }, Decide.SCOPES.map((v) =>
+    h("button", { type: "button", class: "chip", "aria-pressed": state.scope === v,
+      onclick: () => { if (state.scope !== v) { state.scope = v; saveScope(v); render(); } } }, Decide.SCOPE_TEXT[v]))) : null;
   const liveChip = nLive ? h("button", { type: "button", class: "chip chip-live", "aria-pressed": !!state.liveOnly,
     "aria-label": `Sadece canlı maçlar (${nLive})`, onclick: () => { state.liveOnly = !state.liveOnly; render(); } },
   h("span", { class: "ldot", "aria-hidden": "true" }), `Canlı · ${nLive}`) : null;
@@ -900,16 +920,18 @@ function viewToday(root) {
       h("div", { class: "title-col" }, h("h1", { class: "title" }, day ? dayName(day, state.sport) : "Bugün"), day ? todaySub(day, n) : null),
       h("a", { class: "gear", href: "#/ayarlar", "aria-label": "Ayarlar" }, icon("gear", 22, 1.8))),
     h("div", { class: "chips", role: "group", "aria-label": "Spor ve gün" }, liveChip, likelyChip, sportChips(render),
-      !state.liveOnly && days().length > 1 ? [h("span", { class: "chip-sep", "aria-hidden": "true" }), ...dayChipList(render)] : null))];
+      !state.liveOnly && days().length > 1 ? [h("span", { class: "chip-sep", "aria-hidden": "true" }), ...dayChipList(render, (d) => scoped(d).length)] : null),
+    scopeChips)];
   const warn = oddsWarning();
   if (warn) kids.push(warn);
   if (day && state.likelyOnly) kids.push(likelyDayCard(day));
   else if (day && !state.liveOnly) kids.push(daySummaryCard(day));
-  if (!n) kids.push(h("p", { class: "empty" }, "Bu gün için maç yok."));
+  if (!n) kids.push(h("p", { class: "empty" }, day0 && day0.matches.length ? `Bu gün "${Decide.SCOPE_TEXT[curScope()]}" süzgecinde maç yok.` : "Bu gün için maç yok."));
   else if (!state.likelyOnly) {
     const groups = [];
     for (const m of list) {
-      if (!groups.length || groups[groups.length - 1].comp !== m.competition) groups.push({ comp: m.competition, list: [] });
+      const ct = Decide.compTitle(m); // §48 kupada "Türkiye Kupası · Son 16"
+      if (!groups.length || groups[groups.length - 1].comp !== ct) groups.push({ comp: ct, list: [], tr: Decide.isExtra(m) });
       groups[groups.length - 1].list.push(m);
     }
     const two = state.sport === "basketball";
@@ -920,7 +942,9 @@ function viewToday(root) {
         h("div", { class: "cols", style: allDone ? "grid-template-columns:minmax(0,1fr) auto" : two ? "grid-template-columns:minmax(0,1fr) 40px 40px" : null },
           lg ? h("a", { class: "lg-link", href: `#/lig/${lg.comp}`, "aria-label": `${lg.name}: puan tablosu ve sezon simülasyonu` },
               h("span", { class: "lg-name", lang: "en" }, g.comp), h("span", { class: "lg-go", "aria-hidden": "true" }, "Tablo ›"))
-            : h("span", { class: "lg-name", lang: "en", "aria-hidden": "true" }, g.comp), /* veri adları İngilizce: SPAIN, SPAİN değil */
+            : g.tr ? h("span", { class: "lg-name", lang: "tr", "aria-hidden": "true" }, /* §48 Türkçe ad, yabancı kelimeler en */
+              Decide.nameParts(g.comp).map((x) => (x.en ? h("span", { lang: "en" }, x.t) : x.t)))
+              : h("span", { class: "lg-name", lang: "en", "aria-hidden": "true" }, g.comp), /* veri adları İngilizce: SPAIN, SPAİN değil */
           (allDone ? ["SKOR"] : two ? ["1", "2"] : ["1", "X", "2"]).map((c) => h("span", { "aria-hidden": "true" }, c))),
         card(g.list.map(matchRow))));
     }
@@ -1268,7 +1292,7 @@ function viewMatchSummary(root, id, from, opts) {
   const m = ref.match;
   const render = () => { const y = window.scrollY, dy = root.scrollTop; viewMatchSummary(root, id, from, opts); window.scrollTo(0, y); root.scrollTop = dy; };
   const aft = !isDone(m) && started(m) ? liveAfter(m) : null; // biten maçı kaçıran telefon (2026-11-28)
-  const meta = h("p", { class: "qmeta" }, `${m.competition} · ${fmtWhen(m.kickoff)}${aft ? ` · ${aft}` : ""}`);
+  const meta = h("p", { class: "qmeta" }, `${Decide.compTitle(m)} · ${fmtWhen(m.kickoff)}${aft ? ` · ${aft}` : ""}`);
   const warn = isMinor(m) ? null : oddsWarning();
   if (Decide.noOddsText(m)) { // §47 3. gün: oranı henüz yok, sadece başlık ve tek satır
     root.replaceChildren(top, h("h1", { class: "sr" }, matchLabel(m)), meta, qHead(m));
@@ -1308,7 +1332,7 @@ function viewMatchAll(root, id, from, opts) {
       crest(m, "home"), h("span", { class: "tname" }, m.home),
       th.score ? h("span", { class: th.live ? "tscore on" : "tscore", "aria-label": `, skor ${th.score},` }, th.score) : h("span", { class: "tsep" }, " – "),
       h("span", { class: "tname" }, m.away), crest(m, "away")),
-    h("p", { class: "meta" }, [m.competition, th.when, th.status, aft, lv && (lv.state === "ended" || (lv.state === "gone" && !pr)) ? "iddaa skoru; resmi sonuç sabah"
+    h("p", { class: "meta" }, [Decide.compTitle(m), th.when, th.status, aft, lv && (lv.state === "ended" || (lv.state === "gone" && !pr)) ? "iddaa skoru; resmi sonuç sabah"
       : pr && !(lv && lv.state === "ended") ? "resmi sonuç sabah" : null]
       .filter(Boolean).join(" · ")),
     m.report ? karneCard(m) : null,
@@ -1929,6 +1953,7 @@ function huntTrackCard(sport) {
     h("div", { class: "tnums" }, num(fmtInt(s.settled), "sonuçlandı"), num(rate(s.hit_rate), "tuttu"),
       num(signedPct(s.roi), "birim kazanç · iddaa oranıyla", s.roi == null ? null : s.roi > 0 ? "good-t" : "bad-t")),
     h("p", { class: "vnote" }, `Piyasa ${rate(s.market_expected)} bekliyordu${gap ? ` · ${gap}` : ""}. ${s.pending} seçim bekliyor.`),
+    huntScopeTable(s),
     h("details", { class: "more tdet" }, h("summary", {}, "Pazarlara göre döküm ›"),
       h("div", { class: "scroll-x" }, h("table", { class: "ttable" },
         h("thead", {}, h("tr", {}, ["Pazar", "Giren", "Sonuç", "Tuttu", "Piyasa", "Kazanç"].map((c) => h("th", {}, c)))),
@@ -1936,6 +1961,15 @@ function huntTrackCard(sport) {
           h("td", {}, rate(g.hit_rate)), h("td", {}, rate(g.market_expected)), h("td", {}, signedPct(g.roi))))))),
       h("p", { style: "margin-top:8px" }, "Bu cihazda, iddaa'dan otomatik çekilen oranla listeye ilk girdiği anda kaydedilir; birim kazanç ",
         "o iddaa oranıyla, seçim başına 1 birim. Sunucuya gitmez; Ayarlar > Yedekle ile başka cihaza taşınır.")));
+}
+/* §48 mevcut ligler / yeni yarışmalar ayrı satır + toplam (yeni yarışma kaydı yoksa tablo yok). */
+function huntScopeTable(s) {
+  if (!s.scopes || !s.scopes.length) return null;
+  const row = (name, x, cls) => h("tr", cls ? { class: cls } : {}, h("td", {}, name), h("td", {}, x.settled),
+    h("td", {}, rate(x.hit_rate)), h("td", { class: x.roi == null ? null : x.roi > 0 ? "good-t" : "bad-t" }, signedPct(x.roi)));
+  return h("div", { class: "scroll-x" }, h("table", { class: "ttable tscope", "aria-label": "Yarışma türüne göre" },
+    h("thead", {}, h("tr", {}, ["", "Sonuç", "Tuttu", "Kazanç"].map((c) => h("th", {}, c)))),
+    h("tbody", {}, s.scopes.map((x) => row(x.name, x)), row("Toplam", s, "hl"))));
 }
 function iddaaStamp() {
   const st = loadIddaaStatus(), t = ["football", "basketball"].map((sp) => st[sp] && st[sp].lastOk).filter(Boolean).sort().pop();
@@ -3031,7 +3065,8 @@ function huntLine(sport) {
   if (!s || !s.settled) return h("p", { class: "vnote" }, `iddaa fiyat avı (${name}, bu cihaz): henüz sonuçlanmış seçim yok.`);
   return h("p", { class: "vnote" }, `iddaa fiyat avı (${name}, bu cihaz, iddaa oranıyla; üstteki sayıya katılmaz): ${s.settled} seçim, `,
     `tuttu ${rate(s.hit_rate)} (piyasa ${rate(s.market_expected)} bekliyordu), birim kazanç `,
-    h("b", { class: s.roi > 0 ? "good-t" : "bad-t" }, signedPct(s.roi)), ".");
+    h("b", { class: s.roi > 0 ? "good-t" : "bad-t" }, signedPct(s.roi)), ".",
+    (s.scopes || []).filter((x) => x.settled).map((x) => ` ${x.name}: ${x.settled} seçim, ${signedPct(x.roi)}.`));
 }
 /* Gölge ölçüm (spor bazında): Değerli'den çıkan model kuralı (§44 futbol MS / KG, §46 NBA MS / handikap), listede
    gösterilmeden yayında kaydedilir. data.json value.shadow = {min_n, football: {...} | null, basketball: {...} | null}. */
@@ -3321,7 +3356,7 @@ function setLayout(layout) {
   listKey = null;
 }
 function routeSplit(root, id, tab, all) {
-  const key = `${state.sport}|${state.day}`;
+  const key = `${state.sport}|${state.day}|${curScope()}`;
   if (listKey !== key) {
     viewToday(root);
     const nb = noticesBar();

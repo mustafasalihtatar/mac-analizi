@@ -4,7 +4,9 @@
    cihazda (Iddaa kaydı) olduğu için liste ve takip de tarayıcıda: takip `macanaliz.fiyatavi.v1`, ilk görüldüğü andaki iddaa oranı
    ve olasılıkla bir kez yazılır, sonuç data.json `results`'tan gelir. data.json'a, GitHub'a hiçbir şey gitmez.
    §46 (2026-12-03): spor bazında (`sport`: football | basketball). NBA pazarları MS, handikap, alt/üst; çizgi iddaa'dakiyle aynı
-   olmalı (seçenek anahtarı çizgiyi içerir). Kayıtta `sport` alanı (eski kayıtlarda yok = futbol); özet spor bazında. */
+   olmalı (seçenek anahtarı çizgiyi içerir). Kayıtta `sport` alanı (eski kayıtlarda yok = futbol); özet spor bazında.
+   §48 (2026-12-03): yeni yarışmalar (data.json maçında `extra`) da takibe girer; `comp` = yarışma anahtarı (`soccer_apif_<id>`),
+   sonuç data.json `results`'tan (sunucuda fixture_results). Özette mevcut ligler ve yeni yarışmalar ayrı satır (`scopes`). */
 "use strict";
 
 const Hunt = (() => {
@@ -27,6 +29,11 @@ const Hunt = (() => {
     return { edge: cfg && Number.isFinite(cfg.edge) ? cfg.edge : EDGE, markets: list && list.length ? list : def };
   };
   const optsOf = (m) => [...(m.options || []), ...((m.corners && m.corners.options) || [])];
+  const EXTRA_PREFIX = "soccer_apif_";
+  /* Takip kaydının yarışma anahtarı: 6 lig + ŞL/AL kodu, §48 yeni yarışmada `comp_key`, NBA "NBA"; sonucu gelemeyecekse null. */
+  const compOf = (m, sp) => m.comp || (m.extra && typeof m.comp_key === "string" && m.comp_key.startsWith(EXTRA_PREFIX) ? m.comp_key : null)
+    || (sp === "basketball" ? "NBA" : null);
+  const isExtraPick = (p) => typeof p.comp === "string" && p.comp.startsWith(EXTRA_PREFIX);
 
   /* Başlamamış maçlarda (sport: football varsayılan | basketball) iddaa oranı girilmiş/çekilmiş her seçenek: {row, edge}. Maç
      başına her pazardan farkı en büyük olan (Alt 2.5 ve Alt 3.5 aynı bilgiyi iki kez saymasın). iddaa(matchId, key) → oran | null;
@@ -45,7 +52,7 @@ const Hunt = (() => {
         const prev = best.get(o.market);
         if (prev && prev.edge >= edge) continue;
         best.set(o.market, { edge, row: { key: o.key, match: m.id, sport: sp, competition: m.competition,
-          comp: m.comp || (sp === "basketball" ? "NBA" : null), // NBA sonucu data.json results'ta (§46)
+          comp: compOf(m, sp), // NBA sonucu data.json results'ta (§46); §48 yeni yarışma fixture_results'tan
           kickoff: m.kickoff, home: m.home, away: m.away, market: o.market, outcome: o.outcome, line: o.line ?? null,
           pick: o.pick, group: names[o.market] || o.market, prob: o.power_prob, fair: round(1 / o.power_prob, 2),
           iddaa: odd, edge: round(edge, 4), src: source ? source(m.id, o.key) : null, price: o.price ?? null } });
@@ -106,7 +113,7 @@ const Hunt = (() => {
   }
 
   /* Listeye ilk giren seçimi yazar (sonradan değişen oran/olasılık kaydı değiştirmez). Sadece sonucu gelebilecek maçlar
-     (`comp`: 6 lig + ŞL/AL; korner de yalnız orada; NBA "NBA"). Yeni yazılan sayı. */
+     (`comp`: 6 lig + ŞL/AL; korner de yalnız orada; NBA "NBA"; §48 yeni yarışma anahtarı). Yeni yazılan sayı. */
   function record(store, rows, atIso) {
     let n = 0;
     for (const r of rows || []) {
@@ -163,17 +170,21 @@ const Hunt = (() => {
       roi: dec.length ? (won.reduce((a, p) => a + p.iddaa - 1, 0) - (dec.length - won.length)) / dec.length : null,
       gap: se == null ? null : [g, se] };
   }
-  /* Spor bazında özet (sport: football varsayılan | basketball); o sporda kayıt yoksa null. */
+  /* Spor bazında özet (sport: football varsayılan | basketball); o sporda kayıt yoksa null. §48 futbolda `scopes`: mevcut
+     ligler ("main") ve yeni yarışmalar ("extra") ayrı; yeni yarışma kaydı yoksa boş (görünüm değişmez). Üst düzey = toplam. */
   function summary(store, sport) {
     const sp = sport === "basketball" ? "basketball" : "football";
     const all = Object.values((store && store.picks) || {}).filter((p) => sportOf(p) === sp);
     if (!all.length) return null;
     const groups = MARKETS_BY[sp].filter((mk) => all.some((p) => p.market === mk))
       .map((mk) => ({ group: NAMES_BY[sp][mk], market: mk, ...stats(all.filter((p) => p.market === mk)) }));
-    return { ...stats(all), groups, since: all.map((p) => p.at).sort()[0] };
+    const ex = all.filter(isExtraPick), main = all.filter((p) => !isExtraPick(p));
+    const scopes = !ex.length ? [] : [main.length ? { scope: "main", name: "Mevcut ligler", ...stats(main) } : null,
+      { scope: "extra", name: "Yeni yarışmalar", ...stats(ex) }].filter(Boolean);
+    return { ...stats(all), groups, scopes, since: all.map((p) => p.at).sort()[0] };
   }
 
-  return { STORE, EDGE, MARKETS, NAMES, MARKETS_BY, NAMES_BY, scan, emptyStore, parseStore, serialize, record, settle, prune, summary, stats,
+  return { STORE, EDGE, MARKETS, NAMES, MARKETS_BY, NAMES_BY, isExtraPick, scan, emptyStore, parseStore, serialize, record, settle, prune, summary, stats,
     toBackup, fromBackup, merge };
 })();
 

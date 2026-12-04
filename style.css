@@ -426,6 +426,8 @@ details.more p { line-height: 1.45; margin-bottom: 8px; }
 .ttable th:first-child, .ttable td:first-child { text-align: left; color: var(--muted); font-weight: 400; }
 .ttable th span { display: block; color: var(--text); font-size: 13px; max-width: 110px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ttable tr.hl td { background: var(--surface-2); color: var(--text); font-weight: 600; }
+.ttable.tscope { margin-top: 10px; }
+.ttable.tscope th, .ttable.tscope td { padding: 8px 6px; white-space: nowrap; }
 .ttable small { color: var(--muted); font-weight: 400; }
 .scroll-x { overflow-x: auto; }
 .list-plain { margin: 0; padding: 0; list-style: none; }
