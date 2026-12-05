@@ -1040,6 +1040,9 @@ function matchRow(m) {
   const top = vals ? Math.max(...vals) : null;
   const e = edgeOf(m), live = started(m), no = Decide.noOddsText(m); // §47 3. gün: oranı henüz yok
   const pv = vals ? null : previewProbs(m, outs); // ön görünüm: iddaa'dan kaba 1X2 (soluk, italik)
+  // MS grubu eksik (iddaa ağır favorinin MS oranını 1,00 ile kapatıyor: Olympiacos–ASVEL, 2026-12-04) ama başka kaba
+  // pazar var: "oranlar … gelir" yerine bunu söyle (maç detayında handikap / alt-üst kaba olasılıkları görünür)
+  const pvPart = !vals && !pv && previewOnly(m) ? `iddaa'dan kaba · MS iddaa'da kapalı${no ? ` · ${no}` : ""}` : null;
   const lv = liveOf(m.id), lvOn = lv && lv.state !== "gone"; // §37 canlı skor
   const band = no ? null : Decide.matchBand(m, decideCtx);
   // biten maçı kaçıran telefon (2026-11-28): listede kısa "bitti" + son görülen skor soluk; tam metin aria-label'da
@@ -1049,7 +1052,7 @@ function matchRow(m) {
   const startTxt = aft || (lv ? "sonuç bekleniyor" : "başladı");
   const label = `${lvOn ? `${liveWord(lv)}, ${dash(lv.score)}` : `${fmtTime(m.kickoff)}${live ? `, ${startTxt}` : ""}`}. ${m.home} – ${m.away}. `
     + (vals ? outs.map((k, i) => `${SHORT[k]} %${Math.round(vals[i] * 100)}`).join(", ")
-      : pv ? `iddaa'dan kaba tahmin: ${outs.map((k, i) => `${SHORT[k]} %${Math.round(pv[i] * 100)}`).join(", ")}${no ? `; ${no}` : ""}` : no || "Olasılık yok")
+      : pv ? `iddaa'dan kaba tahmin: ${outs.map((k, i) => `${SHORT[k]} %${Math.round(pv[i] * 100)}`).join(", ")}${no ? `; ${no}` : ""}` : pvPart || no || "Olasılık yok")
     + (e ? `. ${edgeLong(e)}` : "") + (band ? `. iddaa: ${Decide.BAND_TEXT[band]}` : "");
   return h("a", { class: "mrow row", href: `#/mac/${encodeURIComponent(m.id)}`, "aria-label": label },
     h("div", { class: outs.length === 2 ? "mrow-top two" : "mrow-top", "aria-hidden": "true" },
@@ -1058,7 +1061,7 @@ function matchRow(m) {
       h("div", { class: "teams" }, ["home", "away"].map((s, i) => h("span", { class: "team" }, crest(m, s), h("span", { class: "nm" }, m[s]),
         sc ? h("b", { class: lvOn || pr ? "lscore" : "lscore seen" }, sc[i]) : null)),
       e ? h("span", { class: "mnote" }, edgeLong(e)) : pv ? h("span", { class: "mnote soon" }, `iddaa'dan kaba${no ? ` · ${no}` : ""}`)
-        : no ? h("span", { class: "mnote soon" }, no) : null),
+        : pvPart ? h("span", { class: "mnote soon" }, pvPart) : no ? h("span", { class: "mnote soon" }, no) : null),
       vals ? vals.map((p) => h("span", { class: p === top ? "p3 top" : "p3" }, Math.round(p * 100)))
         : pv ? pv.map((p) => h("span", { class: "p3 pre" }, Math.round(p * 100)))
         : outs.map(() => h("span", { class: "p3" }, "–"))));
